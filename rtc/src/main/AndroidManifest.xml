@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Bluetooth SCO routing before Android 12. From Android 12 the SDK uses
+         AudioManager.setCommunicationDevice, which needs no Bluetooth permission. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <!-- Screen sharing runs in a foreground service of type mediaProjection (required from Android 10,
+         enforced with its own permission from Android 14). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!-- CAMERA, RECORD_AUDIO and POST_NOTIFICATIONS are requested by the application, not declared here. -->
+
+    <application>
+        <service
+            android:name="com.purpleume.rtc.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+</manifest>
