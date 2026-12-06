@@ -49,6 +49,21 @@ milestone as the iOS SDK), `kotlinx-coroutines` 1.9.0, OkHttp 4.12.0. JSON uses 
 `org.json`. The WebRTC native libraries add roughly 10-12 MB per ABI to an APK; ship ABI splits or
 an app bundle.
 
+### Verifying the files
+
+Every file in the Maven repository has a PGP signature next to it (`.asc`). The signing key's
+fingerprint is
+
+```
+D0A7 6591 2F9B 4098 BE44  17A7 7E53 167B 9DA3 5549
+```
+
+and the same is on [purpleume.com](https://purpleume.com/docs/android-sdk/#verify-the-files). Import
+`https://purpleume.com/maven/KEYS`, check that `gpg` shows this fingerprint, then
+`gpg --verify rtc-<version>.aar.asc rtc-<version>.aar`. With Gradle dependency verification, add
+`<trusted-key id="D0A765912F9B4098BE4417A77E53167B9DA35549" group="com.purpleume"/>` to
+`gradle/verification-metadata.xml`.
+
 ## Permissions
 
 Merged from the SDK's manifest: `INTERNET`, `ACCESS_NETWORK_STATE`, `MODIFY_AUDIO_SETTINGS`,
