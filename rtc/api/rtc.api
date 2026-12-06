@@ -1,0 +1,921 @@
+public final class com/purpleume/rtc/AdaptiveStreamOptions {
+	public fun <init> ()V
+	public fun <init> (IIDJ)V
+	public synthetic fun <init> (IIDJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDebounceMs ()J
+	public final fun getLowMaxHeight ()I
+	public final fun getMediumMaxHeight ()I
+	public final fun getVisibleRatio ()D
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/AdaptiveStreamOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/AdaptiveStreamOptions$Builder {
+	public fun <init> ()V
+	public final fun build ()Lcom/purpleume/rtc/AdaptiveStreamOptions;
+	public final fun debounceMs (J)Lcom/purpleume/rtc/AdaptiveStreamOptions$Builder;
+	public final fun lowMaxHeight (I)Lcom/purpleume/rtc/AdaptiveStreamOptions$Builder;
+	public final fun mediumMaxHeight (I)Lcom/purpleume/rtc/AdaptiveStreamOptions$Builder;
+	public final fun visibleRatio (D)Lcom/purpleume/rtc/AdaptiveStreamOptions$Builder;
+}
+
+public final class com/purpleume/rtc/AudioOptions {
+	public fun <init> ()V
+	public fun <init> (ZLcom/purpleume/rtc/AudioRoute;)V
+	public synthetic fun <init> (ZLcom/purpleume/rtc/AudioRoute;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDefaultRoute ()Lcom/purpleume/rtc/AudioRoute;
+	public final fun getManageAudio ()Z
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/AudioOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/AudioOptions$Builder {
+	public fun <init> ()V
+	public final fun build ()Lcom/purpleume/rtc/AudioOptions;
+	public final fun defaultRoute (Lcom/purpleume/rtc/AudioRoute;)Lcom/purpleume/rtc/AudioOptions$Builder;
+	public final fun manageAudio (Z)Lcom/purpleume/rtc/AudioOptions$Builder;
+}
+
+public final class com/purpleume/rtc/AudioRoute : java/lang/Enum {
+	public static final field BLUETOOTH Lcom/purpleume/rtc/AudioRoute;
+	public static final field EARPIECE Lcom/purpleume/rtc/AudioRoute;
+	public static final field SPEAKER Lcom/purpleume/rtc/AudioRoute;
+	public static final field WIRED_HEADSET Lcom/purpleume/rtc/AudioRoute;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/AudioRoute;
+	public static fun values ()[Lcom/purpleume/rtc/AudioRoute;
+}
+
+public final class com/purpleume/rtc/AudioRouter {
+	public fun <init> (Landroid/content/Context;Lcom/purpleume/rtc/AudioRoute;)V
+	public synthetic fun <init> (Landroid/content/Context;Lcom/purpleume/rtc/AudioRoute;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAvailableRoutes ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getRoute ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun setRoute (Lcom/purpleume/rtc/AudioRoute;)V
+	public final fun start ()V
+	public final fun stop ()V
+}
+
+public final class com/purpleume/rtc/CameraFacing : java/lang/Enum {
+	public static final field BACK Lcom/purpleume/rtc/CameraFacing;
+	public static final field FRONT Lcom/purpleume/rtc/CameraFacing;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/CameraFacing;
+	public static fun values ()[Lcom/purpleume/rtc/CameraFacing;
+}
+
+public final class com/purpleume/rtc/CameraOptions {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Lcom/purpleume/rtc/CameraFacing;IIILjava/lang/Integer;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Lcom/purpleume/rtc/CameraFacing;IIILjava/lang/Integer;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDeviceId ()Ljava/lang/String;
+	public final fun getFacing ()Lcom/purpleume/rtc/CameraFacing;
+	public final fun getFrameRate ()I
+	public final fun getHeight ()I
+	public final fun getMaxBitrate ()Ljava/lang/Integer;
+	public final fun getSimulcast ()Z
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/CameraOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/CameraOptions$Builder {
+	public fun <init> ()V
+	public final fun build ()Lcom/purpleume/rtc/CameraOptions;
+	public final fun deviceId (Ljava/lang/String;)Lcom/purpleume/rtc/CameraOptions$Builder;
+	public final fun facing (Lcom/purpleume/rtc/CameraFacing;)Lcom/purpleume/rtc/CameraOptions$Builder;
+	public final fun frameRate (I)Lcom/purpleume/rtc/CameraOptions$Builder;
+	public final fun height (I)Lcom/purpleume/rtc/CameraOptions$Builder;
+	public final fun maxBitrate (Ljava/lang/Integer;)Lcom/purpleume/rtc/CameraOptions$Builder;
+	public final fun simulcast (Z)Lcom/purpleume/rtc/CameraOptions$Builder;
+	public final fun width (I)Lcom/purpleume/rtc/CameraOptions$Builder;
+}
+
+public final class com/purpleume/rtc/ConnectOptions {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;ZLkotlin/jvm/functions/Function1;Lcom/purpleume/rtc/ReconnectPolicy;Lcom/purpleume/rtc/ModerationOptions;Lcom/purpleume/rtc/LogLevel;Lcom/purpleume/rtc/AudioOptions;Lcom/purpleume/rtc/EdgeMode;Ljava/lang/String;ZLcom/purpleume/rtc/AdaptiveStreamOptions;)V
+	public synthetic fun <init> (Ljava/lang/String;ZLkotlin/jvm/functions/Function1;Lcom/purpleume/rtc/ReconnectPolicy;Lcom/purpleume/rtc/ModerationOptions;Lcom/purpleume/rtc/LogLevel;Lcom/purpleume/rtc/AudioOptions;Lcom/purpleume/rtc/EdgeMode;Ljava/lang/String;ZLcom/purpleume/rtc/AdaptiveStreamOptions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAdaptiveStream ()Lcom/purpleume/rtc/AdaptiveStreamOptions;
+	public final fun getApiUrl ()Ljava/lang/String;
+	public final fun getAudio ()Lcom/purpleume/rtc/AudioOptions;
+	public final fun getAutoSubscribe ()Z
+	public final fun getEdge ()Lcom/purpleume/rtc/EdgeMode;
+	public final fun getGetToken ()Lkotlin/jvm/functions/Function1;
+	public final fun getLogLevel ()Lcom/purpleume/rtc/LogLevel;
+	public final fun getMessages ()Z
+	public final fun getModeration ()Lcom/purpleume/rtc/ModerationOptions;
+	public final fun getReconnect ()Lcom/purpleume/rtc/ReconnectPolicy;
+	public final fun getRtcUrl ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/ConnectionInfo {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCoreId ()Ljava/lang/String;
+	public final fun getEdgeId ()Ljava/lang/String;
+	public final fun getRttMs ()Ljava/lang/Double;
+	public final fun getUrl ()Ljava/lang/String;
+	public final fun getVia ()Lcom/purpleume/rtc/ConnectionVia;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/ConnectionQuality : java/lang/Enum {
+	public static final field EXCELLENT Lcom/purpleume/rtc/ConnectionQuality;
+	public static final field GOOD Lcom/purpleume/rtc/ConnectionQuality;
+	public static final field LOST Lcom/purpleume/rtc/ConnectionQuality;
+	public static final field POOR Lcom/purpleume/rtc/ConnectionQuality;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ConnectionQuality;
+	public static fun values ()[Lcom/purpleume/rtc/ConnectionQuality;
+}
+
+public final class com/purpleume/rtc/ConnectionType : java/lang/Enum {
+	public static final field RELAY Lcom/purpleume/rtc/ConnectionType;
+	public static final field TCP Lcom/purpleume/rtc/ConnectionType;
+	public static final field UDP Lcom/purpleume/rtc/ConnectionType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ConnectionType;
+	public static fun values ()[Lcom/purpleume/rtc/ConnectionType;
+}
+
+public final class com/purpleume/rtc/ConnectionVia : java/lang/Enum {
+	public static final field CORE Lcom/purpleume/rtc/ConnectionVia;
+	public static final field EDGE Lcom/purpleume/rtc/ConnectionVia;
+	public static final field HOME Lcom/purpleume/rtc/ConnectionVia;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ConnectionVia;
+	public static fun values ()[Lcom/purpleume/rtc/ConnectionVia;
+}
+
+public final class com/purpleume/rtc/DisconnectReason : java/lang/Enum {
+	public static final field CLIENT_INITIATED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field FORBIDDEN Lcom/purpleume/rtc/DisconnectReason;
+	public static final field IDLE_TIMEOUT Lcom/purpleume/rtc/DisconnectReason;
+	public static final field KICKED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field PROTOCOL_ERROR Lcom/purpleume/rtc/DisconnectReason;
+	public static final field RATE_LIMITED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field RECONNECT_FAILED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field REGION_AT_CAPACITY Lcom/purpleume/rtc/DisconnectReason;
+	public static final field REPLACED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field ROOM_CLOSED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field SERVER_RESTART Lcom/purpleume/rtc/DisconnectReason;
+	public static final field UNAUTHORIZED Lcom/purpleume/rtc/DisconnectReason;
+	public static final field UNKNOWN Lcom/purpleume/rtc/DisconnectReason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/DisconnectReason;
+	public static fun values ()[Lcom/purpleume/rtc/DisconnectReason;
+}
+
+public final class com/purpleume/rtc/EdgeInfo {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getId ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPingUrl ()Ljava/lang/String;
+	public final fun getRtcUrl ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/EdgeMode : java/lang/Enum {
+	public static final field AUTO Lcom/purpleume/rtc/EdgeMode;
+	public static final field OFF Lcom/purpleume/rtc/EdgeMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/EdgeMode;
+	public static fun values ()[Lcom/purpleume/rtc/EdgeMode;
+}
+
+public final class com/purpleume/rtc/LocalParticipant : com/purpleume/rtc/Participant {
+	public final fun getPermissions ()Lcom/purpleume/rtc/ParticipantPermissions;
+	public fun getPublication (Lcom/purpleume/rtc/TrackSource;)Lcom/purpleume/rtc/LocalTrackPublication;
+	public synthetic fun getPublication (Lcom/purpleume/rtc/TrackSource;)Lcom/purpleume/rtc/TrackPublication;
+	public fun getPublications ()Ljava/util/Map;
+	public final fun getUnmoderatedReason ()Ljava/lang/String;
+	public final fun getVideoModerated ()Z
+	public fun isLocal ()Z
+	public final fun publishCamera (Lcom/purpleume/rtc/CameraOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun publishCamera$default (Lcom/purpleume/rtc/LocalParticipant;Lcom/purpleume/rtc/CameraOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun publishMicrophone (Lcom/purpleume/rtc/MicrophoneOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun publishMicrophone$default (Lcom/purpleume/rtc/LocalParticipant;Lcom/purpleume/rtc/MicrophoneOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun publishScreen (Landroid/content/Intent;Lcom/purpleume/rtc/ScreenOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun publishScreen$default (Lcom/purpleume/rtc/LocalParticipant;Landroid/content/Intent;Lcom/purpleume/rtc/ScreenOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun publishTrack (Lorg/webrtc/MediaStreamTrack;Lcom/purpleume/rtc/PublishTrackOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setMuted (Lcom/purpleume/rtc/LocalTrackPublication;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setMuted (Lcom/purpleume/rtc/TrackSource;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun switchCamera (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun unpublish (Lcom/purpleume/rtc/LocalTrackPublication;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun unpublish (Lcom/purpleume/rtc/TrackSource;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/purpleume/rtc/LocalTrackPublication : com/purpleume/rtc/TrackPublication {
+	public fun getTrack ()Lcom/purpleume/rtc/Track;
+}
+
+public final class com/purpleume/rtc/LogLevel : java/lang/Enum {
+	public static final field DEBUG Lcom/purpleume/rtc/LogLevel;
+	public static final field ERROR Lcom/purpleume/rtc/LogLevel;
+	public static final field INFO Lcom/purpleume/rtc/LogLevel;
+	public static final field SILENT Lcom/purpleume/rtc/LogLevel;
+	public static final field WARN Lcom/purpleume/rtc/LogLevel;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/LogLevel;
+	public static fun values ()[Lcom/purpleume/rtc/LogLevel;
+}
+
+public final class com/purpleume/rtc/MessageSender {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getIdentity ()Ljava/lang/String;
+	public final fun getSid ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/MessagesState : java/lang/Enum {
+	public static final field CONNECTING Lcom/purpleume/rtc/MessagesState;
+	public static final field OFF Lcom/purpleume/rtc/MessagesState;
+	public static final field OPEN Lcom/purpleume/rtc/MessagesState;
+	public static final field UNAVAILABLE Lcom/purpleume/rtc/MessagesState;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/MessagesState;
+	public static fun values ()[Lcom/purpleume/rtc/MessagesState;
+}
+
+public final class com/purpleume/rtc/MicrophoneOptions {
+	public fun <init> ()V
+	public fun <init> (ZZZ)V
+	public synthetic fun <init> (ZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAutoGainControl ()Z
+	public final fun getEchoCancellation ()Z
+	public final fun getNoiseSuppression ()Z
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/MicrophoneOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/MicrophoneOptions$Builder {
+	public fun <init> ()V
+	public final fun autoGainControl (Z)Lcom/purpleume/rtc/MicrophoneOptions$Builder;
+	public final fun build ()Lcom/purpleume/rtc/MicrophoneOptions;
+	public final fun echoCancellation (Z)Lcom/purpleume/rtc/MicrophoneOptions$Builder;
+	public final fun noiseSuppression (Z)Lcom/purpleume/rtc/MicrophoneOptions$Builder;
+}
+
+public final class com/purpleume/rtc/ModerationAction : java/lang/Enum {
+	public static final field BLOCK Lcom/purpleume/rtc/ModerationAction;
+	public static final field BLUR Lcom/purpleume/rtc/ModerationAction;
+	public static final field Companion Lcom/purpleume/rtc/ModerationAction$Companion;
+	public static final field DISCONNECT Lcom/purpleume/rtc/ModerationAction;
+	public static final field NOTIFY Lcom/purpleume/rtc/ModerationAction;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ModerationAction;
+	public static fun values ()[Lcom/purpleume/rtc/ModerationAction;
+}
+
+public final class com/purpleume/rtc/ModerationAction$Companion {
+}
+
+public final class com/purpleume/rtc/ModerationCategory : java/lang/Enum {
+	public static final field Companion Lcom/purpleume/rtc/ModerationCategory$Companion;
+	public static final field DANGEROUS Lcom/purpleume/rtc/ModerationCategory;
+	public static final field SEXUAL Lcom/purpleume/rtc/ModerationCategory;
+	public static final field UNKNOWN Lcom/purpleume/rtc/ModerationCategory;
+	public static final field VIOLENCE Lcom/purpleume/rtc/ModerationCategory;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ModerationCategory;
+	public static fun values ()[Lcom/purpleume/rtc/ModerationCategory;
+}
+
+public final class com/purpleume/rtc/ModerationCategory$Companion {
+}
+
+public final class com/purpleume/rtc/ModerationFailMode : java/lang/Enum {
+	public static final field CLOSED Lcom/purpleume/rtc/ModerationFailMode;
+	public static final field Companion Lcom/purpleume/rtc/ModerationFailMode$Companion;
+	public static final field OPEN Lcom/purpleume/rtc/ModerationFailMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ModerationFailMode;
+	public static fun values ()[Lcom/purpleume/rtc/ModerationFailMode;
+}
+
+public final class com/purpleume/rtc/ModerationFailMode$Companion {
+}
+
+public final class com/purpleume/rtc/ModerationOptions {
+	public fun <init> ()V
+	public fun <init> (Z)V
+	public synthetic fun <init> (ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAutoBlur ()Z
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/ModerationOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/ModerationOptions$Builder {
+	public fun <init> ()V
+	public final fun autoBlur (Z)Lcom/purpleume/rtc/ModerationOptions$Builder;
+	public final fun build ()Lcom/purpleume/rtc/ModerationOptions;
+}
+
+public final class com/purpleume/rtc/ModerationState : java/lang/Enum {
+	public static final field CLEAR Lcom/purpleume/rtc/ModerationState;
+	public static final field FLAGGED Lcom/purpleume/rtc/ModerationState;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ModerationState;
+	public static fun values ()[Lcom/purpleume/rtc/ModerationState;
+}
+
+public final class com/purpleume/rtc/ModerationStatus {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAvailable ()Z
+	public final fun getFailMode ()Lcom/purpleume/rtc/ModerationFailMode;
+	public final fun getProcessedIn ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract class com/purpleume/rtc/Participant {
+	public final fun getConnectionQuality ()Lcom/purpleume/rtc/ConnectionQuality;
+	public final fun getIdentity ()Ljava/lang/String;
+	public final fun getMetadata ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public fun getPublication (Lcom/purpleume/rtc/TrackSource;)Lcom/purpleume/rtc/TrackPublication;
+	public abstract fun getPublications ()Ljava/util/Map;
+	public final fun getSid ()Ljava/lang/String;
+	public abstract fun isLocal ()Z
+}
+
+public final class com/purpleume/rtc/ParticipantPermissions {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCanPublish ()Z
+	public final fun getCanSendMessages ()Z
+	public final fun getCanSubscribe ()Z
+	public final fun getSources ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/PublishTrackOptions {
+	public fun <init> (Lcom/purpleume/rtc/TrackSource;Ljava/lang/Integer;Z)V
+	public synthetic fun <init> (Lcom/purpleume/rtc/TrackSource;Ljava/lang/Integer;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMaxBitrate ()Ljava/lang/Integer;
+	public final fun getSimulcast ()Z
+	public final fun getSource ()Lcom/purpleume/rtc/TrackSource;
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/PublishTrackOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/PublishTrackOptions$Builder {
+	public fun <init> (Lcom/purpleume/rtc/TrackSource;)V
+	public final fun build ()Lcom/purpleume/rtc/PublishTrackOptions;
+	public final fun maxBitrate (Ljava/lang/Integer;)Lcom/purpleume/rtc/PublishTrackOptions$Builder;
+	public final fun simulcast (Z)Lcom/purpleume/rtc/PublishTrackOptions$Builder;
+	public final fun source (Lcom/purpleume/rtc/TrackSource;)Lcom/purpleume/rtc/PublishTrackOptions$Builder;
+}
+
+public final class com/purpleume/rtc/PurpleumeErrorCode : java/lang/Enum {
+	public static final field ABORTED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field ACCOUNT_SUSPENDED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field CONNECTION_FAILED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field DEVICE_IN_USE Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field DEVICE_NOT_FOUND Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field DEVICE_PERMISSION_DENIED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field FORBIDDEN Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field INTERNAL Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field INVALID_REQUEST Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field INVALID_TOKEN Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field LIMIT_EXCEEDED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field NOT_CONNECTED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field NOT_FOUND Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field RATE_LIMITED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field REGION_AT_CAPACITY Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field REGION_UNKNOWN Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field TIMEOUT Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field UNAUTHORIZED Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field UNKNOWN Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static final field UNSUPPORTED_BROWSER Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public static fun values ()[Lcom/purpleume/rtc/PurpleumeErrorCode;
+}
+
+public final class com/purpleume/rtc/PurpleumeException : java/lang/Exception {
+	public final fun getCode ()Lcom/purpleume/rtc/PurpleumeErrorCode;
+	public final fun getLimit ()Ljava/lang/String;
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getRetryAfterMs ()Ljava/lang/Long;
+	public final fun getRetryable ()Z
+	public final fun getServerCode ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/PurpleumeRtc {
+	public static final field INSTANCE Lcom/purpleume/rtc/PurpleumeRtc;
+	public final fun forgetRenderer (Lorg/webrtc/SurfaceViewRenderer;)V
+	public final fun getEglContext ()Lorg/webrtc/EglBase$Context;
+	public final fun initRenderer (Lcom/purpleume/rtc/TextureViewRenderer;)V
+	public final fun initRenderer (Lorg/webrtc/SurfaceViewRenderer;)V
+	public final fun release ()V
+}
+
+public final class com/purpleume/rtc/ReconnectPolicy {
+	public fun <init> ()V
+	public fun <init> (IJJ)V
+	public synthetic fun <init> (IJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getInitialDelayMs ()J
+	public final fun getMaxAttempts ()I
+	public final fun getMaxDelayMs ()J
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/ReconnectPolicy$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/ReconnectPolicy$Builder {
+	public fun <init> ()V
+	public final fun build ()Lcom/purpleume/rtc/ReconnectPolicy;
+	public final fun initialDelayMs (J)Lcom/purpleume/rtc/ReconnectPolicy$Builder;
+	public final fun maxAttempts (I)Lcom/purpleume/rtc/ReconnectPolicy$Builder;
+	public final fun maxDelayMs (J)Lcom/purpleume/rtc/ReconnectPolicy$Builder;
+}
+
+public final class com/purpleume/rtc/RegionCore {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getId ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPingUrl ()Ljava/lang/String;
+	public final fun getRtcUrl ()Ljava/lang/String;
+	public final fun getStatus ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RegionInfo {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCores ()Ljava/util/List;
+	public final fun getEdges ()Ljava/util/List;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getModerationMode ()Ljava/lang/String;
+	public final fun getModerationProcessedIn ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPingUrl ()Ljava/lang/String;
+	public final fun getRtcUrl ()Ljava/lang/String;
+	public final fun getStatus ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RegionsKt {
+	public static final field DEFAULT_API_URL Ljava/lang/String;
+	public static final fun listRegions (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun listRegions$default (Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static final fun measureRtt (Lcom/purpleume/rtc/RegionInfo;IJLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static final fun measureRtt (Ljava/lang/String;IJLjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun measureRtt$default (Lcom/purpleume/rtc/RegionInfo;IJLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun measureRtt$default (Ljava/lang/String;IJLjava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class com/purpleume/rtc/RemoteParticipant : com/purpleume/rtc/Participant {
+	public fun getPublication (Lcom/purpleume/rtc/TrackSource;)Lcom/purpleume/rtc/RemoteTrackPublication;
+	public synthetic fun getPublication (Lcom/purpleume/rtc/TrackSource;)Lcom/purpleume/rtc/TrackPublication;
+	public fun getPublications ()Ljava/util/Map;
+	public fun isLocal ()Z
+}
+
+public final class com/purpleume/rtc/RemoteTrackPublication : com/purpleume/rtc/TrackPublication {
+	public final fun getPaused ()Z
+	public final fun getPriority ()I
+	public final fun getQuality ()Lcom/purpleume/rtc/VideoQuality;
+	public final fun getSubscribed ()Z
+	public fun getTrack ()Lcom/purpleume/rtc/Track;
+	public final fun setPriority (ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setQuality (Lcom/purpleume/rtc/VideoQuality;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun subscribe (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun unsubscribe (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/purpleume/rtc/Room : com/purpleume/rtc/PublishHost, com/purpleume/rtc/SubscriptionHost {
+	public static final field Companion Lcom/purpleume/rtc/Room$Companion;
+	public synthetic fun <init> (Ljava/lang/String;Lcom/purpleume/rtc/internal/TokenClaims;Ljava/util/List;Lcom/purpleume/rtc/ConnectOptions;Lcom/purpleume/rtc/RoomDeps;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun autoPrioritizeVisible (Lcom/purpleume/rtc/AdaptiveStreamOptions;)Ljava/lang/AutoCloseable;
+	public static synthetic fun autoPrioritizeVisible$default (Lcom/purpleume/rtc/Room;Lcom/purpleume/rtc/AdaptiveStreamOptions;ILjava/lang/Object;)Ljava/lang/AutoCloseable;
+	public final fun disconnect (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getAudio ()Lcom/purpleume/rtc/AudioRouter;
+	public final fun getConnectionInfo ()Lcom/purpleume/rtc/ConnectionInfo;
+	public final fun getEvents ()Lkotlinx/coroutines/flow/SharedFlow;
+	public final fun getLimits ()Lcom/purpleume/rtc/RoomLimits;
+	public final fun getLocalParticipant ()Lcom/purpleume/rtc/LocalParticipant;
+	public final fun getMessages ()Lkotlinx/coroutines/flow/SharedFlow;
+	public final fun getMessagesState ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getModerationStatus ()Lcom/purpleume/rtc/ModerationStatus;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getRegion ()Ljava/lang/String;
+	public final fun getRemoteParticipants ()Ljava/util/Map;
+	public final fun getSid ()Ljava/lang/String;
+	public final fun getState ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getStats (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getUnmoderatedReason ()Ljava/lang/String;
+	public fun getVideoModerated ()Z
+	public fun publishCamera (Lcom/purpleume/rtc/CameraOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun publishMicrophone (Lcom/purpleume/rtc/MicrophoneOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun publishScreen (Ljava/lang/Object;Lcom/purpleume/rtc/ScreenOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun publishTrack (Ljava/lang/Object;Lcom/purpleume/rtc/TrackKind;Lcom/purpleume/rtc/PublishTrackOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun sendMessage (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun sendMessage$default (Lcom/purpleume/rtc/Room;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public fun setMuted (Lcom/purpleume/rtc/LocalTrackPublication;Lcom/purpleume/rtc/TrackSource;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setPriority (Lcom/purpleume/rtc/RemoteTrackPublication;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setQuality (Lcom/purpleume/rtc/RemoteTrackPublication;Lcom/purpleume/rtc/VideoQuality;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun subscribe (Lcom/purpleume/rtc/RemoteTrackPublication;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun switchCamera (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun unpublish (Lcom/purpleume/rtc/LocalTrackPublication;Lcom/purpleume/rtc/TrackSource;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun unsubscribe (Lcom/purpleume/rtc/RemoteTrackPublication;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/purpleume/rtc/Room$Companion {
+	public final fun connect (Landroid/content/Context;Ljava/lang/String;Lcom/purpleume/rtc/ConnectOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun connect$default (Lcom/purpleume/rtc/Room$Companion;Landroid/content/Context;Ljava/lang/String;Lcom/purpleume/rtc/ConnectOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public abstract class com/purpleume/rtc/RoomEvent {
+}
+
+public final class com/purpleume/rtc/RoomEvent$ConnectionQualityChanged : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
+	public final fun getQuality ()Lcom/purpleume/rtc/ConnectionQuality;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$Disconnected : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getError ()Lcom/purpleume/rtc/PurpleumeException;
+	public final fun getReason ()Lcom/purpleume/rtc/DisconnectReason;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$LimitExceeded : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLimit ()Ljava/lang/String;
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$Moderation : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAction ()Lcom/purpleume/rtc/ModerationAction;
+	public final fun getCategory ()Lcom/purpleume/rtc/ModerationCategory;
+	public final fun getIncidentId ()Ljava/lang/String;
+	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
+	public final fun getPublication ()Lcom/purpleume/rtc/TrackPublication;
+	public final fun getState ()Lcom/purpleume/rtc/ModerationState;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$ModerationStatus : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAvailable ()Z
+	public final fun getFailMode ()Lcom/purpleume/rtc/ModerationFailMode;
+	public final fun getProcessedIn ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$ParticipantJoined : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$ParticipantLeft : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$RateLimited : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRetryAfterMs ()Ljava/lang/Long;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$Reconnected : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getResumed ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$Reconnecting : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAttempt ()I
+	public final fun getDelayMs ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackModerationStatus : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFailMode ()Lcom/purpleume/rtc/ModerationFailMode;
+	public final fun getModeration ()Lcom/purpleume/rtc/TrackModerationState;
+	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
+	public final fun getPublication ()Lcom/purpleume/rtc/TrackPublication;
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackMuted : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMuted ()Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
+	public final fun getPublication ()Lcom/purpleume/rtc/TrackPublication;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackPaused : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public final fun getPublication ()Lcom/purpleume/rtc/RemoteTrackPublication;
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackPublished : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
+	public final fun getPublication ()Lcom/purpleume/rtc/TrackPublication;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackResumed : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public final fun getPublication ()Lcom/purpleume/rtc/RemoteTrackPublication;
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackSubscribed : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public final fun getPublication ()Lcom/purpleume/rtc/RemoteTrackPublication;
+	public final fun getTrack ()Lcom/purpleume/rtc/Track;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackUnpublished : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
+	public final fun getPublication ()Lcom/purpleume/rtc/TrackPublication;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomEvent$TrackUnsubscribed : com/purpleume/rtc/RoomEvent {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public final fun getPublication ()Lcom/purpleume/rtc/RemoteTrackPublication;
+	public final fun getTrack ()Lcom/purpleume/rtc/Track;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomForegroundService : android/app/Service {
+	public static final field Companion Lcom/purpleume/rtc/RoomForegroundService$Companion;
+	public fun <init> ()V
+	public fun onBind (Landroid/content/Intent;)Landroid/os/IBinder;
+	public fun onDestroy ()V
+	public fun onStartCommand (Landroid/content/Intent;II)I
+}
+
+public final class com/purpleume/rtc/RoomForegroundService$Companion {
+	public final fun isRunning ()Z
+	public final fun start (Landroid/content/Context;Landroid/app/Notification;I)V
+	public static synthetic fun start$default (Lcom/purpleume/rtc/RoomForegroundService$Companion;Landroid/content/Context;Landroid/app/Notification;IILjava/lang/Object;)V
+	public final fun stop (Landroid/content/Context;)V
+}
+
+public final class com/purpleume/rtc/RoomLimits {
+	public fun <init> ()V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMaxCameraBitrate ()Ljava/lang/Integer;
+	public final fun getMaxMessageBytes ()Ljava/lang/Integer;
+	public final fun getMaxParticipants ()Ljava/lang/Integer;
+	public final fun getMaxPublishTracks ()Ljava/lang/Integer;
+	public final fun getMaxResolution ()Ljava/lang/String;
+	public final fun getMaxScreenBitrate ()Ljava/lang/Integer;
+	public final fun getMaxSubscribeTracks ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomMessage {
+	public final fun getFrom ()Lcom/purpleume/rtc/MessageSender;
+	public final fun getParticipant ()Lcom/purpleume/rtc/RemoteParticipant;
+	public final fun getPayload ()Ljava/lang/String;
+	public final fun getSentAt ()J
+	public final fun getTopic ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RoomState : java/lang/Enum {
+	public static final field CONNECTED Lcom/purpleume/rtc/RoomState;
+	public static final field CONNECTING Lcom/purpleume/rtc/RoomState;
+	public static final field DISCONNECTED Lcom/purpleume/rtc/RoomState;
+	public static final field RECONNECTING Lcom/purpleume/rtc/RoomState;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/RoomState;
+	public static fun values ()[Lcom/purpleume/rtc/RoomState;
+}
+
+public final class com/purpleume/rtc/RoomStats {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBitrateDown ()J
+	public final fun getBitrateUp ()J
+	public final fun getConnectionType ()Lcom/purpleume/rtc/ConnectionType;
+	public final fun getPacketLoss ()Ljava/lang/Double;
+	public final fun getRttMs ()Ljava/lang/Double;
+	public final fun getTimestamp ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/RttResult {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getJitterMs ()D
+	public final fun getMinMs ()D
+	public final fun getRegion ()Ljava/lang/String;
+	public final fun getRttMs ()D
+	public final fun getSamples ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/ScreenCaptureService : android/app/Service {
+	public fun <init> ()V
+	public fun onBind (Landroid/content/Intent;)Landroid/os/IBinder;
+	public fun onDestroy ()V
+	public fun onStartCommand (Landroid/content/Intent;II)I
+}
+
+public final class com/purpleume/rtc/ScreenOptions {
+	public fun <init> ()V
+	public fun <init> (ILjava/lang/Integer;Landroid/app/Notification;)V
+	public synthetic fun <init> (ILjava/lang/Integer;Landroid/app/Notification;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFrameRate ()I
+	public final fun getMaxBitrate ()Ljava/lang/Integer;
+	public final fun getNotification ()Landroid/app/Notification;
+	public fun hashCode ()I
+	public final fun newBuilder ()Lcom/purpleume/rtc/ScreenOptions$Builder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/ScreenOptions$Builder {
+	public fun <init> ()V
+	public final fun build ()Lcom/purpleume/rtc/ScreenOptions;
+	public final fun frameRate (I)Lcom/purpleume/rtc/ScreenOptions$Builder;
+	public final fun maxBitrate (Ljava/lang/Integer;)Lcom/purpleume/rtc/ScreenOptions$Builder;
+	public final fun notification (Landroid/app/Notification;)Lcom/purpleume/rtc/ScreenOptions$Builder;
+}
+
+public final class com/purpleume/rtc/ScreenShare {
+	public static final field INSTANCE Lcom/purpleume/rtc/ScreenShare;
+	public final fun createPermissionIntent (Landroid/content/Context;)Landroid/content/Intent;
+}
+
+public final class com/purpleume/rtc/SentMessage {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRecipients ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/TextureViewRenderer : android/view/TextureView, android/view/TextureView$SurfaceTextureListener, org/webrtc/VideoSink {
+	public fun <init> (Landroid/content/Context;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;)V
+	public synthetic fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun clearImage ()V
+	public final fun init (Lorg/webrtc/EglBase$Context;)V
+	public fun onFrame (Lorg/webrtc/VideoFrame;)V
+	public fun onSurfaceTextureAvailable (Landroid/graphics/SurfaceTexture;II)V
+	public fun onSurfaceTextureDestroyed (Landroid/graphics/SurfaceTexture;)Z
+	public fun onSurfaceTextureSizeChanged (Landroid/graphics/SurfaceTexture;II)V
+	public fun onSurfaceTextureUpdated (Landroid/graphics/SurfaceTexture;)V
+	public final fun release ()V
+	public final fun setMirror (Z)V
+}
+
+public final class com/purpleume/rtc/Track {
+	public final fun attach (Lcom/purpleume/rtc/TextureViewRenderer;)Lcom/purpleume/rtc/TextureViewRenderer;
+	public final fun attach (Lorg/webrtc/SurfaceViewRenderer;)Lorg/webrtc/SurfaceViewRenderer;
+	public final fun detach (Landroid/view/View;)Ljava/util/List;
+	public static synthetic fun detach$default (Lcom/purpleume/rtc/Track;Landroid/view/View;ILjava/lang/Object;)Ljava/util/List;
+	public final fun getAttachedRenderers ()Ljava/util/List;
+	public final fun getKind ()Lcom/purpleume/rtc/TrackKind;
+	public final fun getMediaStreamTrack ()Lorg/webrtc/MediaStreamTrack;
+	public final fun getSid ()Ljava/lang/String;
+	public final fun getSource ()Lcom/purpleume/rtc/TrackSource;
+}
+
+public final class com/purpleume/rtc/TrackKind : java/lang/Enum {
+	public static final field AUDIO Lcom/purpleume/rtc/TrackKind;
+	public static final field Companion Lcom/purpleume/rtc/TrackKind$Companion;
+	public static final field VIDEO Lcom/purpleume/rtc/TrackKind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/TrackKind;
+	public static fun values ()[Lcom/purpleume/rtc/TrackKind;
+}
+
+public final class com/purpleume/rtc/TrackKind$Companion {
+}
+
+public final class com/purpleume/rtc/TrackLayer {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeight ()Ljava/lang/Integer;
+	public final fun getRid ()Ljava/lang/String;
+	public final fun getWidth ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/purpleume/rtc/TrackModerationState : java/lang/Enum {
+	public static final field CLEAR Lcom/purpleume/rtc/TrackModerationState;
+	public static final field Companion Lcom/purpleume/rtc/TrackModerationState$Companion;
+	public static final field FLAGGED Lcom/purpleume/rtc/TrackModerationState;
+	public static final field OFF Lcom/purpleume/rtc/TrackModerationState;
+	public static final field UNAVAILABLE Lcom/purpleume/rtc/TrackModerationState;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/TrackModerationState;
+	public static fun values ()[Lcom/purpleume/rtc/TrackModerationState;
+}
+
+public final class com/purpleume/rtc/TrackModerationState$Companion {
+}
+
+public abstract class com/purpleume/rtc/TrackPublication {
+	public final fun getKind ()Lcom/purpleume/rtc/TrackKind;
+	public final fun getLayers ()Ljava/util/List;
+	public final fun getModeration ()Lcom/purpleume/rtc/TrackModerationState;
+	public final fun getMuted ()Z
+	public final fun getSid ()Ljava/lang/String;
+	public final fun getSource ()Lcom/purpleume/rtc/TrackSource;
+	public abstract fun getTrack ()Lcom/purpleume/rtc/Track;
+}
+
+public final class com/purpleume/rtc/TrackSource : java/lang/Enum {
+	public static final field CAMERA Lcom/purpleume/rtc/TrackSource;
+	public static final field Companion Lcom/purpleume/rtc/TrackSource$Companion;
+	public static final field MICROPHONE Lcom/purpleume/rtc/TrackSource;
+	public static final field SCREEN Lcom/purpleume/rtc/TrackSource;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/TrackSource;
+	public static fun values ()[Lcom/purpleume/rtc/TrackSource;
+}
+
+public final class com/purpleume/rtc/TrackSource$Companion {
+}
+
+public final class com/purpleume/rtc/VideoQuality : java/lang/Enum {
+	public static final field AUTO Lcom/purpleume/rtc/VideoQuality;
+	public static final field HIGH Lcom/purpleume/rtc/VideoQuality;
+	public static final field LOW Lcom/purpleume/rtc/VideoQuality;
+	public static final field MEDIUM Lcom/purpleume/rtc/VideoQuality;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/VideoQuality;
+	public static fun values ()[Lcom/purpleume/rtc/VideoQuality;
+}
+

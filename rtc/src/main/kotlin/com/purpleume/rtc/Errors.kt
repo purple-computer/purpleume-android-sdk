@@ -11,6 +11,7 @@ import org.json.JSONObject
  * - `CONNECTION_FAILED`: the server could not be reached or media could not be established.
  * - `TIMEOUT`: an operation did not complete in time.
  * - `NOT_CONNECTED`: the call needs a connected room.
+ * - `NOT_FOUND`: nobody a message was addressed to is in the room ([Room.sendMessage]).
  * - `DEVICE_PERMISSION_DENIED` / `DEVICE_NOT_FOUND` / `DEVICE_IN_USE`: capture failed. The SDK never
  *   shows a permission dialog; request `CAMERA` / `RECORD_AUDIO` / the screen-capture consent yourself.
  * - `ABORTED`: cancelled by `disconnect()` or superseded.
@@ -29,6 +30,7 @@ enum class PurpleumeErrorCode(val value: String) {
     CONNECTION_FAILED("connection_failed"),
     TIMEOUT("timeout"),
     NOT_CONNECTED("not_connected"),
+    NOT_FOUND("not_found"),
     DEVICE_PERMISSION_DENIED("device_permission_denied"),
     DEVICE_NOT_FOUND("device_not_found"),
     DEVICE_IN_USE("device_in_use"),
@@ -59,20 +61,41 @@ class PurpleumeException internal constructor(
     val retryAfterMs: Long? = null,
     cause: Throwable? = null,
     /**
-     * The server's finer reason, when it gave one (the Web SDK's `PurpleumeError.reason`). Today
-     * only `"moderation_unavailable_in_region"`, with code `FORBIDDEN` on a refused
-     * [Room.connect]: the project requires moderated video and this region cannot analyse it.
-     * Treat unknown values as opaque.
+     * The server's finer reason, when it gave one (the Web SDK's `PurpleumeError.reason`). Passed
+     * on as the server wrote it; treat unknown values as opaque. Today:
+     * - with `FORBIDDEN` on a refused [Room.connect]: `"moderation_unavailable_in_region"` (the
+     *   project requires moderated video and this region cannot analyse it),
+     *   `"plan_resolution_limit"` (the token's `maxResolution` is above the project's plan),
+     *   `"room_resolution_mismatch"` (the room is open with another `maxResolution`);
+     * - with `REGION_AT_CAPACITY` on a refused [Room.connect]: `"home_unreachable"` (this node
+     *   cannot reach the core that holds the room), `"draining"` (the node is draining),
+     *   `"token_in_use"` (the token's session is still connected through another endpoint);
+     * - on the error of [RoomEvent.Disconnected] after the server removed you: the `kicked`
+     *   reason (`"kicked"`, `"banned"`, `"moderation"` with `KICKED`; `"room_closed"` with
+     *   `ROOM_CLOSED`; `"replaced"` with `REPLACED`; `"account_suspended"`,
+     *   `"free_allowance_exhausted"` with `FORBIDDEN`). Since `0.1.0-beta.2`.
      */
     val reason: String? = null,
     /**
      * Which limit was hit, when the server named it (the Web SDK's `PurpleumeError.limit`):
      * `"publish_tracks"` / `"subscribe_tracks"` (a refused publish or subscribe, code
      * `LIMIT_EXCEEDED`), `"room_participants"` / `"project_participants"` (a refused
-     * [Room.connect], code `LIMIT_EXCEEDED`), `"region_capacity"` (code `REGION_AT_CAPACITY`).
-     * `null` when the server did not say. Treat unknown values as opaque.
+     * [Room.connect], code `LIMIT_EXCEEDED`), `"free_allowance"` (the Free plan's allowance for the
+     * billing period is used up) / `"spending_limit"` (the monthly spending limit is reached) on a
+     * refused [Room.connect] with code `LIMIT_EXCEEDED`, `"region_capacity"` (code
+     * `REGION_AT_CAPACITY`). `"video_resolution"` / `"video_bitrate"` come only in
+     * [RoomEvent.LimitExceeded] (a published video is above the room's class). `null` when the
+     * server did not say. Treat unknown values as opaque.
      */
     val limit: String? = null,
+    /**
+     * The error code the server sent, unchanged (`"limit_exceeded"`, `"token_expired"`, ...), when
+     * the failure came from a server error message. [code] maps it to this SDK's vocabulary; a
+     * code this SDK version does not know becomes `UNKNOWN` there and is kept here, so a
+     * `else` branch can still tell it apart. `null` when the failure did not come from the
+     * server or it sent no code. Since `0.1.0-beta.2`.
+     */
+    val serverCode: String? = null,
 ) : Exception(message, cause)
 
 internal fun err(
@@ -82,7 +105,8 @@ internal fun err(
     retryable: Boolean? = null,
     retryAfterMs: Long? = null,
     limit: String? = null,
-): PurpleumeException = PurpleumeException(code, message, retryable ?: (code in RETRYABLE), retryAfterMs, cause, limit = limit)
+    reason: String? = null,
+): PurpleumeException = PurpleumeException(code, message, retryable ?: (code in RETRYABLE), retryAfterMs, cause, reason = reason, limit = limit)
 
 /**
  * The limit identifier the server sent (`error.limit`, `rejected[].limit`), unchanged: unknown
@@ -124,6 +148,8 @@ internal fun fromWireError(e: JSONObject): PurpleumeException {
         // Passed on as the server wrote it: new reasons appear without a new SDK.
         reason = (e.opt("reason") as? String)?.ifEmpty { null },
         limit = limitName(e.opt("limit")),
+        // The code as sent: one this SDK does not know is UNKNOWN in `code`, but not lost.
+        serverCode = wire,
     )
 }
 

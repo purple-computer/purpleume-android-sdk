@@ -19,9 +19,9 @@ private const val SCREEN_CHANNEL = "purpleume_screen_share"
 private const val SCREEN_NOTIFICATION_ID = 0x70550001
 private const val ROOM_NOTIFICATION_ID = 0x70550002
 
-private fun startService(context: Context, intent: Intent) {
-    if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
-}
+/** `false` when the service is not in the merged manifest (an app may remove it). */
+private fun startService(context: Context, intent: Intent): Boolean =
+    (if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)) != null
 
 /** Screen sharing entry points that need an Activity. */
 object ScreenShare {
@@ -96,7 +96,11 @@ class ScreenCaptureService : Service() {
             val waiter = CompletableDeferred<Unit>()
             started = waiter
             pendingNotification = notification
-            startService(context, Intent(context, ScreenCaptureService::class.java))
+            if (!startService(context, Intent(context, ScreenCaptureService::class.java))) {
+                started = null
+                pendingNotification = null
+                throw err(PurpleumeErrorCode.DEVICE_PERMISSION_DENIED, "ScreenCaptureService is not declared: it was removed from the app's manifest")
+            }
             withTimeoutOrNull(5_000) { waiter.await() }
                 ?: throw err(PurpleumeErrorCode.TIMEOUT, "the screen-share foreground service did not start")
         }

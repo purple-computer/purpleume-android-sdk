@@ -1,5 +1,7 @@
 package com.purpleume.rtc.internal
 
+import com.purpleume.rtc.DEFAULT_MAX_ATTEMPTS
+import com.purpleume.rtc.PAST_WINDOW_MS
 import com.purpleume.rtc.DisconnectReason
 import com.purpleume.rtc.LogLevel
 import com.purpleume.rtc.PurpleumeErrorCode
@@ -228,6 +230,16 @@ internal fun resolvePolicy(policy: ReconnectPolicy?): ReconnectPolicy? {
         initialDelayMs = initial,
         maxDelayMs = max(if (policy.maxDelayMs >= 0) policy.maxDelayMs else 5000, initial),
     )
+}
+
+/**
+ * Whether attempt [attempt] (1-based) is past the policy: beyond `maxAttempts`, and, at the default
+ * `maxAttempts`, also a minute past the resume window since the drop ([elapsedMs]).
+ */
+internal fun reconnectExhausted(policy: ReconnectPolicy, attempt: Int, elapsedMs: Long, resumeWindowMs: Long): Boolean {
+    if (attempt <= policy.maxAttempts) return false
+    if (policy.maxAttempts != DEFAULT_MAX_ATTEMPTS) return true
+    return elapsedMs >= resumeWindowMs + PAST_WINDOW_MS
 }
 
 /** Jitter for a rejoin after a drained node closed us (`4002`): "immediately, small jitter". */

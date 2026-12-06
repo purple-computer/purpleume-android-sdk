@@ -15,6 +15,7 @@ import com.purpleume.rtc.TrackModerationState
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
+import kotlin.math.sqrt
 
 /*
  * The seam between the protocol/state logic (pure JVM, unit-tested with fakes) and
@@ -84,6 +85,7 @@ internal interface RtcTransceiver {
     val encodingCount: Int
 
     fun replaceTrack(track: MediaHandle?)
+    /** Set the encodings' bitrate caps and, for a single encoding, its `scaleResolutionDownBy`. */
     fun setMaxBitrates(encodings: List<SendEncoding>)
 
     /** The remote track of this transceiver. Media is mapped by mid only. */
@@ -205,6 +207,46 @@ internal fun screenBitrate(width: Int, height: Int): Int {
         pixels > 1920L * 1080 -> 2_500_000
         else -> 1_500_000
     }
+}
+
+/**
+ * Largest screen-share picture, width x height, the server forwards in a room of each class
+ * (`joined.limits.maxResolution`). The same values as the server's internal/sfu/roomclass.go:
+ * one class step above the room (2560x1440, 3840x2160, 7680x4320) with its 1.5 times slack.
+ * A class not listed here is not scaled (O3 KU7).
+ */
+internal val SCREEN_MAX_PIXELS: Map<String, Long> = mapOf(
+    "720p" to 2560L * 1440 * 3 / 2,
+    "1080p" to 3840L * 2160 * 3 / 2,
+    "2160p" to 7680L * 4320 * 3 / 2,
+)
+
+/**
+ * Size a screen share of [width] x [height] is scaled down to in a room of [maxResolution],
+ * keeping its proportions (both sides even), or `null` when it already fits, its size is
+ * unknown or the class is unknown.
+ */
+internal fun screenShareSize(width: Int, height: Int, maxResolution: String?): Pair<Int, Int>? {
+    val max = SCREEN_MAX_PIXELS[maxResolution ?: return null] ?: return null
+    if (width <= 0 || height <= 0 || width.toLong() * height <= max) return null
+    val scale = sqrt(max.toDouble() / (width.toDouble() * height))
+    var w = (width * scale / 2).toInt() * 2
+    var h = (height * scale / 2).toInt() * 2
+    // Floating point may land one step over; step down until it fits.
+    while (w.toLong() * h > max) {
+        if (w.toDouble() / width >= h.toDouble() / height) w -= 2 else h -= 2
+    }
+    return max(w, 2) to max(h, 2)
+}
+
+/**
+ * The single encoding of a screen share: scaled down by the encoder to at most
+ * [screenShareSize] for the room's class, and capped at [total].
+ */
+internal fun screenEncodings(width: Int, height: Int, total: Int?, maxResolution: String?): List<SendEncoding> {
+    val fit = screenShareSize(width, height, maxResolution)
+    val scale = if (fit == null) 1.0 else max(width.toDouble() / fit.first, height.toDouble() / fit.second)
+    return listOf(SendEncoding(null, scale, total))
 }
 
 /** Apply the caller's wish, the SDK default and the server limit (0 = no limit). */

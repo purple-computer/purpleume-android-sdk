@@ -9,11 +9,11 @@ import com.purpleume.rtc.internal.IceCandidateInit
 import com.purpleume.rtc.internal.IceServer
 import com.purpleume.rtc.internal.IceState
 import com.purpleume.rtc.internal.MediaHandle
+import com.purpleume.rtc.internal.PendingCalls
 import com.purpleume.rtc.internal.RtcPeer
 import com.purpleume.rtc.internal.RtcPeerEvents
 import com.purpleume.rtc.internal.RtcTransceiver
 import com.purpleume.rtc.internal.SendEncoding
-import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -33,8 +33,6 @@ import org.webrtc.SessionDescription
 import org.webrtc.SimulcastVideoEncoderFactory
 import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.audio.JavaAudioDeviceModule
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Process-wide WebRTC objects: one EGL context and one PeerConnectionFactory, created on
@@ -127,7 +125,7 @@ private val KEPT_CODECS = setOf("VP8", "H264", "RTX", "RED", "ULPFEC", "FLEXFEC-
 
 /**
  * Offer only what protocol v1 carries (VP8 and H.264 plus their repair formats), VP8 first.
- * It keeps the SDP small (signaling messages are capped at 64 KiB) and makes the server's
+ * It keeps the SDP small (about 2 KB per video section instead of 6 KB) and makes the server's
  * "first supported codec in the offer" choice predictable.
  */
 private fun videoCodecs(caps: RtpCapabilities): List<RtpCapabilities.CodecCapability> =
@@ -163,6 +161,9 @@ internal class WebRtcTransceiver(private val t: RtpTransceiver, override val enc
         for ((i, e) in params.encodings.withIndex()) {
             val wanted = encodings.firstOrNull { it.rid != null && it.rid == e.rid } ?: encodings.getOrNull(i) ?: continue
             e.maxBitrateBps = wanted.maxBitrate
+            // A single encoding: a screen share scaled down for the room's class, or 1 again when
+            // a reused transceiver sends something else. Simulcast layers keep their own.
+            if (e.rid == null) e.scaleResolutionDownBy = wanted.scaleDownBy
         }
         sender.parameters = params
     }
@@ -192,6 +193,9 @@ internal class WebRtcPeer(
 
     @Volatile
     private var closed = false
+
+    /** Offers, descriptions and stats in flight: [close] fails them, as dispose() may never call back. */
+    private val calls = PendingCalls { IllegalStateException("the connection was closed") }
 
     override val hasLocalOffer: Boolean get() = !closed && pc.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER
     override val hasRemoteDescription: Boolean get() = !closed && pc.remoteDescription != null
@@ -244,24 +248,18 @@ internal class WebRtcPeer(
         return WebRtcTransceiver(t, 0)
     }
 
-    private suspend fun sdpCall(block: (SdpObserver) -> Unit): SessionDescription? = suspendCancellableCoroutine { cont ->
+    private suspend fun sdpCall(block: (SdpObserver) -> Unit): SessionDescription? = calls.await { resume, fail ->
         block(object : SdpObserver {
-            override fun onCreateSuccess(sdp: SessionDescription?) {
-                if (cont.isActive) cont.resume(sdp)
-            }
+            override fun onCreateSuccess(sdp: SessionDescription?) = resume(sdp)
 
-            override fun onSetSuccess() {
-                if (cont.isActive) cont.resume(null)
-            }
+            override fun onSetSuccess() = resume(null)
 
             override fun onCreateFailure(error: String?) {
                 // The text can quote SDP lines; it only travels as a cause and is redacted when logged.
-                if (cont.isActive) cont.resumeWithException(IllegalStateException("createOffer failed"))
+                fail(IllegalStateException("createOffer failed"))
             }
 
-            override fun onSetFailure(error: String?) {
-                if (cont.isActive) cont.resumeWithException(IllegalStateException("setDescription failed"))
-            }
+            override fun onSetFailure(error: String?) = fail(IllegalStateException("setDescription failed"))
         })
     }
 
@@ -288,11 +286,7 @@ internal class WebRtcPeer(
         runCatching { pc.addIceCandidate(IceCandidate(candidate.sdpMid ?: "", candidate.sdpMLineIndex ?: 0, candidate.candidate)) }
     }
 
-    override suspend fun getStats(): List<Map<String, Any?>> = suspendCancellableCoroutine { cont ->
-        if (closed) {
-            cont.resumeWithException(IllegalStateException("closed"))
-            return@suspendCancellableCoroutine
-        }
+    override suspend fun getStats(): List<Map<String, Any?>> = calls.await { resume, _ ->
         pc.getStats { report ->
             val out = report.statsMap.values.map { s ->
                 HashMap<String, Any?>(s.members).apply {
@@ -300,13 +294,14 @@ internal class WebRtcPeer(
                     put("id", s.id)
                 }
             }
-            if (cont.isActive) cont.resume(out)
+            resume(out)
         }
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        calls.close()
         // dispose() closes the connection and frees its senders, receivers and remote tracks.
         runCatching { pc.dispose() }
     }

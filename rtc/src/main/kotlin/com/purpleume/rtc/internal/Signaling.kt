@@ -45,6 +45,8 @@ internal class CloseInfo(
     val kickedMessage: String? = null,
     /** True when the client gave up on the socket itself (liveness timeout, offer timeout). */
     val local: Boolean = false,
+    /** The `kicked.reason` that preceded the close, if one arrived (`kicked`, `banned`, `room_closed`, ...). */
+    val kickedReason: String? = null,
 )
 
 /** Failure of anything pending on a connection that closed. */
@@ -63,8 +65,16 @@ internal class SignalingConnection(
     private val now: () -> Long,
     private val factory: SocketFactory,
 ) {
-    /** Messages that are not a reply to a pending request. */
+    /**
+     * Messages that are not a reply to a pending request. Until [adopted] they are held in
+     * arrival order instead (iOS does the same).
+     */
     var onMessage: ((JSONObject) -> Unit)? = null
+
+    // Messages that arrived before the room adopted the connection: between `joined` and the
+    // end of adopt the room's thread may run the next frame's work first.
+    private var adopted = false
+    private val backlog = ArrayList<JSONObject>()
 
     /** The connection ended without the client asking for it. Fires at most once. */
     var onClose: ((CloseInfo) -> Unit)? = null
@@ -82,6 +92,7 @@ internal class SignalingConnection(
     private var lastReceivedAt = 0L
     private var fatalError: JSONObject? = null
     private var kickedMessage: String? = null
+    private var kickedReason: String? = null
     private var openWaiter: CompletableDeferred<Unit>? = null
     private var closeInfo: CloseInfo? = null
     private val closeWaiter = CompletableDeferred<CloseInfo>()
@@ -194,6 +205,31 @@ internal class SignalingConnection(
         }
     }
 
+    /**
+     * Close and give the session up. `leave` goes out even while `joined` is still on its way:
+     * the server handles messages in order, and without it would hold the session for the
+     * resume window, visible to the others.
+     */
+    fun leave() {
+        // `join` must be the first message; before it there is no session to leave.
+        if (nextId > 1) send(JSONObject().put("type", "leave"))
+        close()
+    }
+
+    /**
+     * The room has applied `joined`: hand the messages held since then to [onMessage], in
+     * order, and pass later ones on directly.
+     */
+    fun adopted() {
+        if (adopted) return
+        adopted = true
+        while (backlog.isNotEmpty() && !done) {
+            val m = backlog.removeAt(0)
+            onMessage?.invoke(m)
+        }
+        backlog.clear()
+    }
+
     /** Treat the connection as dead (it may still look open) and report it through `onClose`. */
     fun drop() {
         val s = socket
@@ -221,7 +257,10 @@ internal class SignalingConnection(
             return
         }
         if (type == "error" && message.opt("fatal") == true) fatalError = message
-        if (type == "kicked") kickedMessage = message.opt("message") as? String ?: kickedMessage
+        if (type == "kicked") {
+            kickedMessage = (message.opt("message") as? String)?.ifEmpty { null } ?: kickedMessage
+            kickedReason = (message.opt("reason") as? String)?.ifEmpty { null } ?: kickedReason
+        }
 
         val replyTo = (message.opt("replyTo") as? Number)?.toInt()
         if (replyTo != null) {
@@ -231,7 +270,7 @@ internal class SignalingConnection(
                 return
             }
         }
-        onMessage?.invoke(message)
+        if (adopted) onMessage?.invoke(message) else backlog.add(message)
     }
 
     private fun finish(base: CloseInfo, notify: Boolean) {
@@ -239,7 +278,7 @@ internal class SignalingConnection(
         done = true
         pingJob?.cancel()
         pingJob = null
-        val info = CloseInfo(base.code, base.reason, fatalError, kickedMessage, base.local)
+        val info = CloseInfo(base.code, base.reason, fatalError, kickedMessage, base.local, kickedReason)
         closeInfo = info
         val closed = SignalClosedException(info)
         openWaiter?.completeExceptionally(closed)

@@ -29,6 +29,7 @@ import com.purpleume.rtc.internal.reconnectDelay
 import com.purpleume.rtc.internal.redact
 import com.purpleume.rtc.internal.regionUrl
 import com.purpleume.rtc.internal.resolvePolicy
+import com.purpleume.rtc.internal.reconnectExhausted
 import com.purpleume.rtc.internal.resolveUrl
 import com.purpleume.rtc.internal.sendEncodings
 import com.purpleume.rtc.internal.splitBitrate
@@ -212,6 +213,21 @@ class UnitsTest {
         assertEquals(DisconnectReason.RECONNECT_FAILED, reasonWithoutRetry(CloseAction.Resume, 1006))
         assertEquals(DisconnectReason.RATE_LIMITED, reasonWithoutRetry(CloseAction.RateLimited, 4429))
         assertEquals(DisconnectReason.REGION_AT_CAPACITY, reasonWithoutRetry(CloseAction.Capacity, 4503))
+    }
+
+    @Test
+    fun `the default policy goes on until a minute after the resume window`() {
+        val d = ReconnectPolicy()
+        // Within ten attempts: never exhausted.
+        assertFalse(reconnectExhausted(d, 10, 500_000, 60_000))
+        // Past ten attempts, at the default: on until resumeWindowMs + 60 s since the drop.
+        assertFalse(reconnectExhausted(d, 11, 15_000, 60_000))
+        assertFalse(reconnectExhausted(d, 40, 119_999, 60_000))
+        assertTrue(reconnectExhausted(d, 40, 120_000, 60_000))
+        // Another value stops exactly there.
+        assertTrue(reconnectExhausted(ReconnectPolicy(maxAttempts = 3), 4, 1_000, 60_000))
+        assertFalse(reconnectExhausted(ReconnectPolicy(maxAttempts = 3), 3, 1_000, 60_000))
+        assertTrue(reconnectExhausted(ReconnectPolicy(maxAttempts = 0), 1, 0, 60_000))
     }
 
     @Test

@@ -1,6 +1,6 @@
 # purpleUMe RTC SDK for Android
 
-`com.purpleume:rtc` 0.1.0-beta.0. Kotlin, minSdk 24, [signaling protocol](https://purpleume.com/docs/protocol/) v1.
+`com.purpleume:rtc` 0.1.0-beta.2. Kotlin, minSdk 24, [signaling protocol](https://purpleume.com/docs/protocol/) v1.
 The public API mirrors the [Web SDK](https://github.com/purple-computer/purpleume-js-sdk): `Room`, `LocalParticipant`,
 `RemoteParticipant`, `TrackPublication`, `Track`, the same events, error codes and disconnect
 reasons. What differs is the Kotlin shape: `suspend` functions, `StateFlow` / `SharedFlow`, and
@@ -40,7 +40,7 @@ Then in the module's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.purpleume:rtc:0.1.0-beta.0")
+    implementation("com.purpleume:rtc:0.1.0-beta.2")
 }
 ```
 
@@ -69,6 +69,25 @@ and the same is on [purpleume.com](https://purpleume.com/docs/android-sdk/#verif
 Merged from the SDK's manifest: `INTERNET`, `ACCESS_NETWORK_STATE`, `MODIFY_AUDIO_SETTINGS`,
 `BLUETOOTH` (API 30 and below only), `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`,
 and the `ScreenCaptureService` declaration.
+
+If your app never shares the screen, remove the screen-share entries in your own
+`AndroidManifest.xml`. Google Play asks apps that declare a `mediaProjection` foreground service
+to justify it, and these entries are only used by `publishScreen`:
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
+
+    <application>
+        <service android:name="com.purpleume.rtc.ScreenCaptureService" tools:node="remove" />
+    </application>
+</manifest>
+```
+
+Keep `FOREGROUND_SERVICE` if you use `RoomForegroundService`; otherwise it can be removed the same
+way. With the service removed, `publishScreen` fails with `DEVICE_PERMISSION_DENIED`.
 
 Declared and requested **by your app**:
 
@@ -115,8 +134,22 @@ room.disconnect()
   in events; with `autoSubscribe` (default) their tracks arrive as `TrackSubscribed` events, so
   start collecting right after `connect` returns, and also walk `remoteParticipants` once.
 - Every failure is a `PurpleumeException`; branch on `code` (`reason` refines it where the server
-  says more, e.g. `FORBIDDEN` with `"moderation_unavailable_in_region"` on a refused connect).
+  says more, e.g. `FORBIDDEN` with `"moderation_unavailable_in_region"`, `"plan_resolution_limit"`
+  or `"room_resolution_mismatch"` on a refused connect, `REGION_AT_CAPACITY` with
+  `"home_unreachable"`, `"draining"` or `"token_in_use"`).
   `else ->` branches are required: enums and events grow in minor versions.
+- Since `0.1.0-beta.2`: `PurpleumeException.serverCode` is the error code the server sent,
+  unchanged. A code this SDK version does not know is `UNKNOWN` in `code` and still readable
+  there, so your `else ->` branch can tell it apart.
+- Since `0.1.0-beta.2`: when the server removes you, `RoomEvent.Disconnected.error` carries the
+  `kicked` notice: `reason` (`"kicked"`, `"banned"`, `"moderation"` with `DisconnectReason.KICKED`
+  and code `FORBIDDEN`; `"account_suspended"`, `"free_allowance_exhausted"` with `FORBIDDEN`;
+  `"room_closed"`, `"replaced"` with code `NOT_CONNECTED`) and the server's message, whatever the
+  close code. `ROOM_CLOSED` and `REPLACED` have `error == null` when no notice arrived.
+- Since `0.1.0-beta.2`: `RoomEvent.ParticipantLeft.reason` is the server's
+  `participantLeft.reason` (`"left"`, `"kicked"`, `"timeout"`, ...; `null` when the SDK found the
+  participant gone while reconnecting), and `RoomEvent.Moderation.incidentId` the id of the
+  moderation incident, when the server sent one.
 - Where to connect is chosen from the token's `region` (`ConnectOptions.edge`, default
   `EdgeMode.AUTO`): normally the best edge node of the region, by round-trip time and load
   (`listRegions` + `/ping`). The cores (Fremont, Amsterdam) are a cover: the SDK connects to one
@@ -134,6 +167,18 @@ room.disconnect()
 `Track.attach` takes a `org.webrtc.SurfaceViewRenderer` or the SDK's `TextureViewRenderer`. The
 SDK initialises the renderer with its shared EGL context (`PurpleumeRtc.eglContext`) on first
 attach; call `renderer.release()` when the view is destroyed. Remote audio needs no attaching.
+
+A track holds the renderers attached to it until they are detached, and the call usually lives
+longer than an activity. Detach before the view goes away, or the old activity stays in memory
+for the rest of the call (after a rotation, for example):
+
+```kotlin
+override fun onDestroy() {
+    track.detach(renderer)
+    renderer.release()
+    super.onDestroy()
+}
+```
 Read the video size from the frames (the renderer does): with simulcast it changes mid-stream.
 
 ### Reconnection
@@ -154,10 +199,20 @@ the SDK sends it again, and a reconnect never unmutes you.
 
 ### Limits
 
+Since `0.1.0-beta.2`: `room.limits` (`RoomLimits`) is `joined.limits` as the server sent it
+(`maxPublishTracks`, `maxSubscribeTracks`, `maxParticipants`, `maxCameraBitrate`,
+`maxScreenBitrate`, `maxResolution`, `maxMessageBytes`; a field is `null` when the server did not
+send it), updated on every resume and rejoin. `maxResolution` is the room's class (`"audio"`,
+`"720p"`, `"1080p"`, `"2160p"`). In an `"audio"` room video cannot be published:
+`publishCamera`, `publishScreen` and a video `publishTrack` fail with `FORBIDDEN` before anything
+is captured.
+
 `RoomEvent.LimitExceeded.limit` and `PurpleumeException.limit` carry the identifier the server
 names: `publish_tracks`, `subscribe_tracks` (a refused publish or subscribe),
-`room_participants`, `project_participants` (a refused `Room.connect`, `LIMIT_EXCEEDED`),
-`region_capacity` (`REGION_AT_CAPACITY`). Values the SDK does not know are passed on unchanged.
+`room_participants`, `project_participants`, `free_allowance`, `spending_limit` (a refused
+`Room.connect`, `LIMIT_EXCEEDED`), `region_capacity` (`REGION_AT_CAPACITY`), and
+`video_resolution`, `video_bitrate` (`LimitExceeded` only: a published video is above the room's
+class and is not fully forwarded). Values the SDK does not know are passed on unchanged.
 When the server names none, a refused publish or subscribe reports `publish_tracks` /
 `subscribe_tracks`, a refused connect has `limit == null`, and a `LimitExceeded` not tied to a
 call reports `"unknown"`.
@@ -175,6 +230,15 @@ call reports `"unknown"`.
   receive, without renegotiation. Use `LOW` for thumbnails.
 - `RemoteTrackPublication.setPriority(n)`: when the downlink is short the server serves higher
   priorities first (screen shares always first). Give the visible or pinned tiles a higher value.
+- Adaptive stream (since `0.1.0-beta.2`): `room.autoPrioritizeVisible(AdaptiveStreamOptions())`, or
+  `ConnectOptions(adaptiveStream = AdaptiveStreamOptions())` from the start, lets what is on screen
+  decide both. For every remote video attached with `track.attach`, the SDK watches the renderer
+  (how much of it is on screen, clipped by scroll containers, and its height in pixels, checked at
+  every frame the window draws): tracks with a renderer on screen go ahead of hidden ones within the
+  same priority, and it asks for `LOW` while no renderer is visible or the tallest is at most
+  `lowMaxHeight` (240) pixels high, `MEDIUM` up to `mediumMaxHeight` (480), no cap above. Your own
+  `setQuality` stays the upper bound. `close()` on the returned `AutoCloseable` turns it off and
+  undoes what it asked for. Off by default.
 - `RemoteTrackPublication.paused` with `TrackPaused` / `TrackResumed`: the server stopped sending
   a video because the downlink cannot carry it. Show a placeholder.
 - `TrackPublication.layers` lists the layers of a simulcast track, local or remote (`null` for a
@@ -224,6 +288,38 @@ Also on `Room` and `LocalParticipant`:
 - `room.localParticipant.videoModerated`: whether your video is being analysed right now.
 - `room.localParticipant.unmoderatedReason`: set (`"remote_not_allowed"`, `"region_none"`) when
   your project asked for your video to be moderated and it is not. Check it after connecting.
+
+### Messages
+
+Since `0.1.0-beta.2`.
+
+Small text messages between the participants of a room. They use a WebSocket of their own, which is
+only opened when you ask for it. Whatever happens to it, the call goes on.
+
+```kotlin
+val room = Room.connect(context, token, ConnectOptions(messages = true))
+
+scope.launch {
+    room.messages.filter { it.topic == "chat" }.collect { message ->
+        show(message.from?.identity, message.payload)   // from == null: sent by your server
+    }
+}
+
+room.sendMessage("hello", topic = "chat")                     // everyone else
+room.sendMessage("psst", topic = "chat", to = listOf("bob"))  // up to 16 identities
+```
+
+- A payload is 1 to 4096 bytes of UTF-8. Messages are not stored: they reach whoever has messages
+  open at that moment.
+- `room.messagesState` is a `StateFlow`. `Room.connect` does not wait for it: send when it is `OPEN`.
+  After `CONNECTING` it may be `OPEN` again with messages missed in between; `sendMessage` throws
+  `NOT_CONNECTED` meanwhile.
+- `room.messages` is separate from `room.events` and bounded: for a slow collector the newest 256
+  messages are kept.
+- `localParticipant.permissions.canSendMessages` is `true` only when the server offered messages
+  for the session and the token does not forbid them (the same rule as the Go and Python SDKs).
+- The message connection goes to `/data` next to the signaling URL: a path prefix of
+  `ConnectOptions.rtcUrl` (a proxy) is kept, without a trailing `/rtc`.
 
 ### Audio routing
 
@@ -312,7 +408,7 @@ Both work without a token and without a `Room`.
 | `publishScreen()` (browser picker) | `publishScreen(consentResultIntent)` |
 | `unsupported_browser` | same code (`UNSUPPORTED_BROWSER`), kept for parity |
 | event `connectionQuality` | `RoomEvent.ConnectionQualityChanged` |
-| `PurpleumeError` | `PurpleumeException` (same members: `code`, `retryable`, `retryAfterMs`, `reason`) |
+| `PurpleumeError` | `PurpleumeException` (same members: `code`, `retryable`, `retryAfterMs`, `reason`; plus `serverCode`, since `0.1.0-beta.2`) |
 | `setQuality` / `setPriority` return at once | `suspend` functions |
 | blur and placeholder are CSS filters | blur is a `RenderEffect` or a black placeholder (see Moderation) |
 | `playbackBlocked`, `resumePlayback`, `trackRestarted`, `trackEnded`, `devicesChanged`, `autoPrioritizeVisible` | not applicable (no autoplay policy; capture pauses and resumes with the app) |
@@ -338,13 +434,14 @@ listed here. Web names are the reference.
 | Layers | `publication.layers`: `TrackLayer[] \| undefined` (`{rid, width?, height?}`), local and remote | `publication.layers`: `List<TrackLayer>?`, local and remote |
 | Moderation events | `moderation`, `moderationStatus`, `trackModerationStatus` | `RoomEvent.Moderation`, `ModerationStatus`, `TrackModerationStatus` |
 | Moderation state | `room.moderationStatus` (`available`, `failMode`, `processedIn`), `localParticipant.videoModerated`, `localParticipant.unmoderatedReason`, `publication.moderation`; option `moderation.autoBlur` (the blur only: the placeholder for withheld video is always applied) | the same names; `ModerationOptions(autoBlur)`, the same rule |
-| Errors | `PurpleumeError`: `code`, `retryable`, `retryAfterMs`, `reason`, `limit` | `PurpleumeException`: `code`, `retryable`, `retryAfterMs`, `reason`, `limit` |
+| Errors | `PurpleumeError`: `code`, `retryable`, `retryAfterMs`, `reason`, `limit` (an unknown `code` is passed through) | `PurpleumeException`: `code`, `retryable`, `retryAfterMs`, `reason`, `limit`; an unknown code is `UNKNOWN` with the string in `serverCode` (since `0.1.0-beta.2`) |
 | Limits | event `limitExceeded` `{limit, message}`; `PurpleumeError.limit` on the refused call (`publish_tracks`, `subscribe_tracks`, `room_participants`, `project_participants`, `region_capacity`, or a value the SDK does not know) | `RoomEvent.LimitExceeded(limit, message)`; `PurpleumeException.limit` |
 | Rendering | `track.attach()` / `attach(element)` / `detach()`, `track.attachedElements` | `track.attach(SurfaceViewRenderer \| TextureViewRenderer)` / `detach()`, `track.attachedRenderers` |
 | Playback and lifecycle helpers | `room.resumePlayback()`, `room.playbackBlockedElements`, events `playbackBlocked`, `trackRestarted`, `trackEnded`, `devicesChanged`; `room.autoPrioritizeVisible()` | `room.audio` (`AudioRouter`), `RoomForegroundService`, `localParticipant.switchCamera()`; camera capture pauses in the background by itself |
 | Reconnection | events `reconnecting`, `reconnected`, `disconnected`; option `reconnect` (`false` to disable) | `RoomEvent.Reconnecting`, `Reconnected`, `Disconnected`; `reconnect` (`null` to disable) |
 | Own tracks after a resume | no new API: `trackMuted` and `trackModerationStatus` fire for your own publications, `publication.muted` / `publication.moderation` and the preview's blur or blackout follow | the same: `RoomEvent.TrackMuted`, `TrackModerationStatus` |
 | Stats | `room.getStats()`; event `connectionQuality` | `room.getStats()`; `RoomEvent.ConnectionQualityChanged` |
+| Messages | option `messages: true`; `room.sendMessage(payload, { topic, to })`; event `message`; `room.messagesState`, event `messagesState` | `ConnectOptions(messages = true)`; `room.sendMessage(payload, topic, to)` (suspend); `room.messages`: `SharedFlow<RoomMessage>`; `room.messagesState`: `StateFlow<MessagesState>` |
 | measureRtt | `measureRtt(region \| { pingUrl })`, `listRegions()` | `measureRtt(region \| RegionInfo)`, `listRegions()` |
 
 The [iOS SDK](https://github.com/purple-computer/purpleume-ios-sdk) follows the same names in Swift
@@ -361,13 +458,24 @@ a track is flagged or not analysed, how the state of your own tracks is taken fr
 ## Building from source
 
 ```
-gradlew :rtc:testDebugUnitTest      # JVM unit tests, no device
+gradlew :rtc:testDebugUnitTest      # JVM unit tests, no device (runs apiCheck first)
 gradlew :rtc:assembleRelease        # rtc/build/outputs/aar/rtc-release.aar
 gradlew :rtc:lintRelease
+gradlew :rtc:apiCheck               # the public API still matches rtc/api/rtc.api
+gradlew :rtc:apiDump                # record an intended change of the public API
 gradlew :sample:assembleDebug
 ```
 
 Needs a JDK 17+ in `JAVA_HOME` and `sdk.dir` in `local.properties` (git-ignored).
+
+### API compatibility
+
+Options (`CameraOptions`, `ReconnectPolicy`, ...) are plain classes with a constructor that takes
+named arguments with defaults, and a `Builder` (`CameraOptions.Builder()`, or `newBuilder()` on an
+existing value to change one field). Values the SDK hands out (`ConnectionInfo`, `RoomStats`,
+`RoomEvent.*`, ...) compare by value but have no public constructor, `copy` or `componentN`, so a
+field can be added to any of them in a later version without breaking an app built against this
+one. `rtc/api/rtc.api` records the public API; a change to it is a deliberate one.
 
 ## License
 

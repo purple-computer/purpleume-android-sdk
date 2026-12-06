@@ -124,7 +124,16 @@ enum class VideoQuality(val value: String) { LOW("low"), MEDIUM("medium"), HIGH(
  * track has two layers (`h`, `f`) or three. Sizes are hints: what the publisher intended until
  * the server has measured the layer, `null` when unknown.
  */
-data class TrackLayer(val rid: String, val width: Int? = null, val height: Int? = null)
+class TrackLayer internal constructor(
+    val rid: String,
+    val width: Int? = null,
+    val height: Int? = null,
+) {
+    private fun fields(): List<Any?> = listOf(rid, width, height)
+    override fun equals(other: Any?): Boolean = other is TrackLayer && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "TrackLayer(rid=$rid, width=$width, height=$height)"
+}
 
 /** Front or back camera. */
 enum class CameraFacing { FRONT, BACK }
@@ -153,19 +162,100 @@ enum class DisconnectReason(val value: String) {
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
+//
+// Compatibility: the option and value types are plain classes, not data classes, so that a
+// member can be added without breaking apps built against an earlier version (a data class
+// changes `copy` and `componentN` with every member). An option class keeps its constructor
+// with defaults and has a `Builder` (`newBuilder()` replaces `copy`); a new member goes last,
+// and the previous constructor stays as a hidden deprecated overload. Value types the SDK
+// hands out (`ConnectionInfo`, `RoomStats`, ...) have no public constructor. `api/rtc.api`
+// records the public API and `./gradlew :rtc:apiCheck` fails on an unrecorded change.
 
 /** Automatic reconnection policy: exponential delays with full jitter from [initialDelayMs] up to [maxDelayMs]. */
-data class ReconnectPolicy(
-    /** Attempts before giving up with `reconnect_failed`. */
-    val maxAttempts: Int = 10,
+/** [ReconnectPolicy.maxAttempts] by default: with it the SDK also goes on until a minute after the resume window. */
+internal const val DEFAULT_MAX_ATTEMPTS = 10
+
+/** How long the default policy goes on after the resume window has ended (see [ReconnectPolicy.maxAttempts]). */
+internal const val PAST_WINDOW_MS = 60_000L
+
+class ReconnectPolicy(
+    /**
+     * Attempts before giving up with `reconnect_failed`. At the default (10) the SDK also goes on
+     * after the tenth attempt until a minute after the server's resume window, counted from the
+     * drop, as the Web SDK does when `maxAttempts` is not set: a network that takes a while to come
+     * back (airplane mode, a Wi-Fi handover) still ends in a resumed or a new session. Any other
+     * value stops exactly there.
+     */
+    val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
     /** Delay before the first attempt. */
     val initialDelayMs: Long = 300,
     /** Upper bound for the delay between attempts. */
     val maxDelayMs: Long = 5000,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [ReconnectPolicy]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: ReconnectPolicy) {
+        constructor() : this(ReconnectPolicy())
+
+        private var maxAttempts: Int = from.maxAttempts
+        private var initialDelayMs: Long = from.initialDelayMs
+        private var maxDelayMs: Long = from.maxDelayMs
+
+        fun maxAttempts(value: Int): Builder = apply { maxAttempts = value }
+        fun initialDelayMs(value: Long): Builder = apply { initialDelayMs = value }
+        fun maxDelayMs(value: Long): Builder = apply { maxDelayMs = value }
+        fun build(): ReconnectPolicy = ReconnectPolicy(maxAttempts, initialDelayMs, maxDelayMs)
+    }
+
+    private fun fields(): List<Any?> = listOf(maxAttempts, initialDelayMs, maxDelayMs)
+    override fun equals(other: Any?): Boolean = other is ReconnectPolicy && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ReconnectPolicy(maxAttempts=$maxAttempts, initialDelayMs=$initialDelayMs, maxDelayMs=$maxDelayMs)"
+}
+
+/**
+ * Options for adaptive stream ([Room.autoPrioritizeVisible]). Heights are compared in physical
+ * pixels, the unit of `View.getHeight()`.
+ */
+class AdaptiveStreamOptions(
+    /** Request [VideoQuality.LOW] for a track whose tallest visible view is at most this high. Default `240`. */
+    val lowMaxHeight: Int = 240,
+    /** Request [VideoQuality.MEDIUM] up to this height, and no cap above it. Default `480`. */
+    val mediumMaxHeight: Int = 480,
+    /** Fraction of a view (0 to 1) that must be on screen for it to count as visible. Default `0.1`. */
+    val visibleRatio: Double = 0.1,
+    /** Changes are collected for this long before they are sent, so scrolling does not flood the server. Default `200`. */
+    val debounceMs: Long = 200,
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [AdaptiveStreamOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: AdaptiveStreamOptions) {
+        constructor() : this(AdaptiveStreamOptions())
+
+        private var lowMaxHeight: Int = from.lowMaxHeight
+        private var mediumMaxHeight: Int = from.mediumMaxHeight
+        private var visibleRatio: Double = from.visibleRatio
+        private var debounceMs: Long = from.debounceMs
+
+        fun lowMaxHeight(value: Int): Builder = apply { lowMaxHeight = value }
+        fun mediumMaxHeight(value: Int): Builder = apply { mediumMaxHeight = value }
+        fun visibleRatio(value: Double): Builder = apply { visibleRatio = value }
+        fun debounceMs(value: Long): Builder = apply { debounceMs = value }
+        fun build(): AdaptiveStreamOptions = AdaptiveStreamOptions(lowMaxHeight, mediumMaxHeight, visibleRatio, debounceMs)
+    }
+
+    private fun fields(): List<Any?> = listOf(lowMaxHeight, mediumMaxHeight, visibleRatio, debounceMs)
+    override fun equals(other: Any?): Boolean = other is AdaptiveStreamOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "AdaptiveStreamOptions(lowMaxHeight=$lowMaxHeight, mediumMaxHeight=$mediumMaxHeight, visibleRatio=$visibleRatio, debounceMs=$debounceMs)"
+}
 
 /** Client-side moderation behaviour. */
-data class ModerationOptions(
+class ModerationOptions(
     /**
      * Blur renderers attached through [Track.attach] while their track is flagged with action
      * `blur`, and unblur them afterwards. Default `true`.
@@ -184,13 +274,31 @@ data class ModerationOptions(
      * while the fail mode is `CLOSED`, remote tracks and your own preview alike.
      */
     val autoBlur: Boolean = true,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [ModerationOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: ModerationOptions) {
+        constructor() : this(ModerationOptions())
+
+        private var autoBlur: Boolean = from.autoBlur
+
+        fun autoBlur(value: Boolean): Builder = apply { autoBlur = value }
+        fun build(): ModerationOptions = ModerationOptions(autoBlur)
+    }
+
+    private fun fields(): List<Any?> = listOf(autoBlur)
+    override fun equals(other: Any?): Boolean = other is ModerationOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ModerationOptions(autoBlur=$autoBlur)"
+}
 
 /** Where call audio plays. */
 enum class AudioRoute { SPEAKER, EARPIECE, WIRED_HEADSET, BLUETOOTH }
 
 /** How the SDK handles the device's audio session. */
-data class AudioOptions(
+class AudioOptions(
     /**
      * Let the room drive [AudioRouter]: `MODE_IN_COMMUNICATION`, audio focus, and route selection
      * while connected; everything is restored on disconnect. Set to `false` to manage audio yourself.
@@ -201,7 +309,27 @@ data class AudioOptions(
      * A wired or Bluetooth headset always wins over this default while it is connected.
      */
     val defaultRoute: AudioRoute = AudioRoute.SPEAKER,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [AudioOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: AudioOptions) {
+        constructor() : this(AudioOptions())
+
+        private var manageAudio: Boolean = from.manageAudio
+        private var defaultRoute: AudioRoute = from.defaultRoute
+
+        fun manageAudio(value: Boolean): Builder = apply { manageAudio = value }
+        fun defaultRoute(value: AudioRoute): Builder = apply { defaultRoute = value }
+        fun build(): AudioOptions = AudioOptions(manageAudio, defaultRoute)
+    }
+
+    private fun fields(): List<Any?> = listOf(manageAudio, defaultRoute)
+    override fun equals(other: Any?): Boolean = other is AudioOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "AudioOptions(manageAudio=$manageAudio, defaultRoute=$defaultRoute)"
+}
 
 /** Options for [Room.connect]. */
 class ConnectOptions(
@@ -211,7 +339,8 @@ class ConnectOptions(
     val autoSubscribe: Boolean = true,
     /**
      * Called when the SDK needs a fresh connection token: on reconnection after the original
-     * token has expired, after the server rejected it, and after a server restart.
+     * token has expired, after the server rejected it, and after a server restart. A call that
+     * has not returned after 10 seconds is cancelled and counts as a failure.
      */
     val getToken: (suspend () -> String)? = null,
     /** Reconnection policy, or `null` to disable reconnection. */
@@ -244,6 +373,17 @@ class ConnectOptions(
     val edge: EdgeMode = EdgeMode.AUTO,
     /** REST API base URL used to look up edges ([EdgeMode.AUTO]). Default `https://api.purpleume.com`. */
     val apiUrl: String = DEFAULT_API_URL,
+    /**
+     * Send and receive small text messages ([Room.sendMessage], [Room.messages]). They use a
+     * connection of their own, opened after joining and only with this option; whatever happens
+     * to it, the call goes on.
+     */
+    val messages: Boolean = false,
+    /**
+     * Turn adaptive stream on from the start: the same as calling [Room.autoPrioritizeVisible]
+     * right after connecting. Default `null` (off).
+     */
+    val adaptiveStream: AdaptiveStreamOptions? = null,
 )
 
 /** See [ConnectOptions.edge]. */
@@ -268,7 +408,7 @@ enum class ConnectionVia {
 }
 
 /** Where a room is connected, from [Room.connectionInfo]. */
-data class ConnectionInfo(
+class ConnectionInfo internal constructor(
     /** Signaling URL of the node in use (or last tried while connecting). */
     val url: String,
     val via: ConnectionVia,
@@ -278,10 +418,17 @@ data class ConnectionInfo(
     val rttMs: Double? = null,
     /** Id of the core, when [via] is [ConnectionVia.CORE]. */
     val coreId: String? = null,
-)
+) {
+    internal fun copy(url: String = this.url, via: ConnectionVia = this.via, edgeId: String? = this.edgeId, rttMs: Double? = this.rttMs, coreId: String? = this.coreId): ConnectionInfo = ConnectionInfo(url, via, edgeId, rttMs, coreId)
+
+    private fun fields(): List<Any?> = listOf(url, via, edgeId, rttMs, coreId)
+    override fun equals(other: Any?): Boolean = other is ConnectionInfo && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ConnectionInfo(url=$url, via=$via, edgeId=$edgeId, rttMs=$rttMs, coreId=$coreId)"
+}
 
 /** Options for [LocalParticipant.publishCamera]. */
-data class CameraOptions(
+class CameraOptions(
     /** Camera2 device id. Default: the first camera facing [facing]. */
     val deviceId: String? = null,
     val facing: CameraFacing = CameraFacing.FRONT,
@@ -299,17 +446,69 @@ data class CameraOptions(
      * returned publication says which it was. Set to `false` to send a single encoding.
      */
     val simulcast: Boolean = true,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [CameraOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: CameraOptions) {
+        constructor() : this(CameraOptions())
+
+        private var deviceId: String? = from.deviceId
+        private var facing: CameraFacing = from.facing
+        private var width: Int = from.width
+        private var height: Int = from.height
+        private var frameRate: Int = from.frameRate
+        private var maxBitrate: Int? = from.maxBitrate
+        private var simulcast: Boolean = from.simulcast
+
+        fun deviceId(value: String?): Builder = apply { deviceId = value }
+        fun facing(value: CameraFacing): Builder = apply { facing = value }
+        fun width(value: Int): Builder = apply { width = value }
+        fun height(value: Int): Builder = apply { height = value }
+        fun frameRate(value: Int): Builder = apply { frameRate = value }
+        fun maxBitrate(value: Int?): Builder = apply { maxBitrate = value }
+        fun simulcast(value: Boolean): Builder = apply { simulcast = value }
+        fun build(): CameraOptions = CameraOptions(deviceId, facing, width, height, frameRate, maxBitrate, simulcast)
+    }
+
+    private fun fields(): List<Any?> = listOf(deviceId, facing, width, height, frameRate, maxBitrate, simulcast)
+    override fun equals(other: Any?): Boolean = other is CameraOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "CameraOptions(deviceId=$deviceId, facing=$facing, width=$width, height=$height, frameRate=$frameRate, maxBitrate=$maxBitrate, simulcast=$simulcast)"
+}
 
 /** Options for [LocalParticipant.publishMicrophone]. */
-data class MicrophoneOptions(
+class MicrophoneOptions(
     val echoCancellation: Boolean = true,
     val noiseSuppression: Boolean = true,
     val autoGainControl: Boolean = true,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [MicrophoneOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: MicrophoneOptions) {
+        constructor() : this(MicrophoneOptions())
+
+        private var echoCancellation: Boolean = from.echoCancellation
+        private var noiseSuppression: Boolean = from.noiseSuppression
+        private var autoGainControl: Boolean = from.autoGainControl
+
+        fun echoCancellation(value: Boolean): Builder = apply { echoCancellation = value }
+        fun noiseSuppression(value: Boolean): Builder = apply { noiseSuppression = value }
+        fun autoGainControl(value: Boolean): Builder = apply { autoGainControl = value }
+        fun build(): MicrophoneOptions = MicrophoneOptions(echoCancellation, noiseSuppression, autoGainControl)
+    }
+
+    private fun fields(): List<Any?> = listOf(echoCancellation, noiseSuppression, autoGainControl)
+    override fun equals(other: Any?): Boolean = other is MicrophoneOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "MicrophoneOptions(echoCancellation=$echoCancellation, noiseSuppression=$noiseSuppression, autoGainControl=$autoGainControl)"
+}
 
 /** Options for [LocalParticipant.publishScreen]. */
-data class ScreenOptions(
+class ScreenOptions(
     val frameRate: Int = 15,
     /** Upper bound for the encoded bitrate, bits per second. Default: chosen from the resolution. */
     val maxBitrate: Int? = null,
@@ -318,10 +517,32 @@ data class ScreenOptions(
      * notification in the channel `purpleume_screen_share`.
      */
     val notification: android.app.Notification? = null,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [ScreenOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: ScreenOptions) {
+        constructor() : this(ScreenOptions())
+
+        private var frameRate: Int = from.frameRate
+        private var maxBitrate: Int? = from.maxBitrate
+        private var notification: android.app.Notification? = from.notification
+
+        fun frameRate(value: Int): Builder = apply { frameRate = value }
+        fun maxBitrate(value: Int?): Builder = apply { maxBitrate = value }
+        fun notification(value: android.app.Notification?): Builder = apply { notification = value }
+        fun build(): ScreenOptions = ScreenOptions(frameRate, maxBitrate, notification)
+    }
+
+    private fun fields(): List<Any?> = listOf(frameRate, maxBitrate, notification)
+    override fun equals(other: Any?): Boolean = other is ScreenOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ScreenOptions(frameRate=$frameRate, maxBitrate=$maxBitrate, notification=$notification)"
+}
 
 /** Options for [LocalParticipant.publishTrack]. */
-data class PublishTrackOptions(
+class PublishTrackOptions(
     /** What the track captures. Must match the track's kind (`MICROPHONE` is audio; `CAMERA` and `SCREEN` are video). */
     val source: TrackSource,
     val maxBitrate: Int? = null,
@@ -332,21 +553,86 @@ data class PublishTrackOptions(
      * Ignored for other sources; a screen share is never simulcast.
      */
     val simulcast: Boolean = false,
-)
+) {
+    /** A builder that starts from this value (the replacement for `copy`). */
+    fun newBuilder(): Builder = Builder(this)
+
+    /** Builds a [PublishTrackOptions]; what is not set keeps its default. For Java and for changing one value of an existing one. */
+    class Builder internal constructor(from: PublishTrackOptions) {
+        constructor(source: TrackSource) : this(PublishTrackOptions(source))
+
+        private var source: TrackSource = from.source
+        private var maxBitrate: Int? = from.maxBitrate
+        private var simulcast: Boolean = from.simulcast
+
+        fun source(value: TrackSource): Builder = apply { source = value }
+        fun maxBitrate(value: Int?): Builder = apply { maxBitrate = value }
+        fun simulcast(value: Boolean): Builder = apply { simulcast = value }
+        fun build(): PublishTrackOptions = PublishTrackOptions(source, maxBitrate, simulcast)
+    }
+
+    private fun fields(): List<Any?> = listOf(source, maxBitrate, simulcast)
+    override fun equals(other: Any?): Boolean = other is PublishTrackOptions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "PublishTrackOptions(source=$source, maxBitrate=$maxBitrate, simulcast=$simulcast)"
+}
 
 /** What the connection token allows the local participant to do. */
-data class ParticipantPermissions(
+class ParticipantPermissions internal constructor(
     val canPublish: Boolean,
     val canSubscribe: Boolean,
     val sources: List<TrackSource>,
-)
+    /**
+     * May send messages ([Room.sendMessage]): the server offered messages for this session
+     * (`joined.data`) and the token does not forbid it (`grants.message`). `false` on a server
+     * without messages. (`0.1.0-beta.1` reports `true` also without the offer.)
+     */
+    val canSendMessages: Boolean = true,
+) {
+    private fun fields(): List<Any?> = listOf(canPublish, canSubscribe, sources, canSendMessages)
+    override fun equals(other: Any?): Boolean = other is ParticipantPermissions && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ParticipantPermissions(canPublish=$canPublish, canSubscribe=$canSubscribe, sources=$sources, canSendMessages=$canSendMessages)"
+}
+
+/**
+ * The limits the server applies to this room session (`joined.limits`), as it sent them. A field
+ * is `null` when the server did not send it (an older server, or before the room joined). Read
+ * from [Room.limits]; updated on every resume and rejoin. Since `0.1.0-beta.2`.
+ */
+class RoomLimits internal constructor(
+    /** Most tracks this participant may publish at once. */
+    val maxPublishTracks: Int? = null,
+    /** Most tracks this participant may receive at once. */
+    val maxSubscribeTracks: Int? = null,
+    /** Most participants in the room. */
+    val maxParticipants: Int? = null,
+    /** Bitrate cap of a camera track, in bits per second (all simulcast layers together). `0` in an audio room. */
+    val maxCameraBitrate: Int? = null,
+    /** Bitrate cap of a screen share, in bits per second. `0` in an audio room. */
+    val maxScreenBitrate: Int? = null,
+    /**
+     * The room's class, the token's `maxResolution`: `"audio"`, `"720p"`, `"1080p"` or `"2160p"`.
+     * In an `"audio"` room video cannot be published: `publishCamera`, `publishScreen` and a video
+     * `publishTrack` fail with `FORBIDDEN` before anything is captured. Treat unknown values as
+     * opaque.
+     */
+    val maxResolution: String? = null,
+    /** Largest message payload, in bytes. */
+    val maxMessageBytes: Int? = null,
+) {
+    private fun fields(): List<Any?> = listOf(maxPublishTracks, maxSubscribeTracks, maxParticipants, maxCameraBitrate, maxScreenBitrate, maxResolution, maxMessageBytes)
+    override fun equals(other: Any?): Boolean = other is RoomLimits && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "RoomLimits(maxPublishTracks=$maxPublishTracks, maxSubscribeTracks=$maxSubscribeTracks, maxParticipants=$maxParticipants, maxCameraBitrate=$maxCameraBitrate, maxScreenBitrate=$maxScreenBitrate, maxResolution=$maxResolution, maxMessageBytes=$maxMessageBytes)"
+}
 
 // ---------------------------------------------------------------------------
 // Stats, regions, RTT
 // ---------------------------------------------------------------------------
 
 /** Normalized connection summary from [Room.getStats]. Values are `null` until measured. */
-data class RoomStats(
+class RoomStats internal constructor(
     val rttMs: Double?,
     /** Fraction (0-1) of packets lost over the last few seconds, the worse of sending and receiving. */
     val packetLoss: Double?,
@@ -355,13 +641,18 @@ data class RoomStats(
     val connectionType: ConnectionType?,
     /** Milliseconds since the Unix epoch. */
     val timestamp: Long,
-)
+) {
+    private fun fields(): List<Any?> = listOf(rttMs, packetLoss, bitrateUp, bitrateDown, connectionType, timestamp)
+    override fun equals(other: Any?): Boolean = other is RoomStats && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "RoomStats(rttMs=$rttMs, packetLoss=$packetLoss, bitrateUp=$bitrateUp, bitrateDown=$bitrateDown, connectionType=$connectionType, timestamp=$timestamp)"
+}
 
 /**
  * Latest moderation availability for a room ([Room.moderationStatus]), and where its frames
  * are analysed.
  */
-data class ModerationStatus(
+class ModerationStatus internal constructor(
     /** False while moderation is unavailable. */
     val available: Boolean,
     /** What happens to moderated video while unavailable. */
@@ -372,10 +663,15 @@ data class ModerationStatus(
      * another one. `null` when the server did not say, or while frames are analysed nowhere.
      */
     val processedIn: String? = null,
-)
+) {
+    private fun fields(): List<Any?> = listOf(available, failMode, processedIn)
+    override fun equals(other: Any?): Boolean = other is ModerationStatus && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ModerationStatus(available=$available, failMode=$failMode, processedIn=$processedIn)"
+}
 
 /** A region rooms can live in, from [listRegions]. */
-data class RegionInfo(
+class RegionInfo internal constructor(
     val id: String,
     val name: String,
     /** `available`, `degraded`, `unavailable` or `planned`. */
@@ -395,14 +691,21 @@ data class RegionInfo(
      * [measureRtt] to show them next to the edges. Empty when the server lists none.
      */
     val cores: List<RegionCore> = emptyList(),
-)
+) {
+    internal fun copy(id: String = this.id, name: String = this.name, status: String = this.status, pingUrl: String = this.pingUrl, moderationMode: String = this.moderationMode, moderationProcessedIn: String? = this.moderationProcessedIn, rtcUrl: String? = this.rtcUrl, edges: List<EdgeInfo> = this.edges, cores: List<RegionCore> = this.cores): RegionInfo = RegionInfo(id, name, status, pingUrl, moderationMode, moderationProcessedIn, rtcUrl, edges, cores)
+
+    private fun fields(): List<Any?> = listOf(id, name, status, pingUrl, moderationMode, moderationProcessedIn, rtcUrl, edges, cores)
+    override fun equals(other: Any?): Boolean = other is RegionInfo && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "RegionInfo(id=$id, name=$name, status=$status, pingUrl=$pingUrl, moderationMode=$moderationMode, moderationProcessedIn=$moderationProcessedIn, rtcUrl=$rtcUrl, edges=$edges, cores=$cores)"
+}
 
 /**
  * A core of a region (see [ConnectOptions.edge]): a site where rooms live (Fremont, Amsterdam).
  * Users normally connect through an edge; a core takes users directly only as a cover when no
  * edge can be used.
  */
-data class RegionCore(
+class RegionCore internal constructor(
     /** Stable id of the core, e.g. `"sjc"`. */
     val id: String,
     /** Display name, e.g. `"Fremont"`. */
@@ -413,13 +716,18 @@ data class RegionCore(
     val rtcUrl: String,
     /** Endpoint for [measureRtt]. */
     val pingUrl: String,
-)
+) {
+    private fun fields(): List<Any?> = listOf(id, name, status, rtcUrl, pingUrl)
+    override fun equals(other: Any?): Boolean = other is RegionCore && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "RegionCore(id=$id, name=$name, status=$status, rtcUrl=$rtcUrl, pingUrl=$pingUrl)"
+}
 
 /**
  * An edge media node of a region (see [ConnectOptions.edge]). Edges accept the region's
  * tokens and speak the same protocol as its home.
  */
-data class EdgeInfo(
+class EdgeInfo internal constructor(
     /** Stable id of the edge, e.g. `"sjc-e1"`. */
     val id: String,
     /** Display name. */
@@ -428,10 +736,15 @@ data class EdgeInfo(
     val rtcUrl: String,
     /** Endpoint for [measureRtt]. */
     val pingUrl: String,
-)
+) {
+    private fun fields(): List<Any?> = listOf(id, name, rtcUrl, pingUrl)
+    override fun equals(other: Any?): Boolean = other is EdgeInfo && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "EdgeInfo(id=$id, name=$name, rtcUrl=$rtcUrl, pingUrl=$pingUrl)"
+}
 
 /** Result of [measureRtt]. */
-data class RttResult(
+class RttResult internal constructor(
     val region: String?,
     /** Median round-trip time of the successful samples. */
     val rttMs: Double,
@@ -439,4 +752,11 @@ data class RttResult(
     /** Interquartile range of the successful samples. */
     val jitterMs: Double,
     val samples: List<Double>,
-)
+) {
+    internal fun copy(region: String? = this.region, rttMs: Double = this.rttMs, minMs: Double = this.minMs, jitterMs: Double = this.jitterMs, samples: List<Double> = this.samples): RttResult = RttResult(region, rttMs, minMs, jitterMs, samples)
+
+    private fun fields(): List<Any?> = listOf(region, rttMs, minMs, jitterMs, samples)
+    override fun equals(other: Any?): Boolean = other is RttResult && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "RttResult(region=$region, rttMs=$rttMs, minMs=$minMs, jitterMs=$jitterMs, samples=$samples)"
+}

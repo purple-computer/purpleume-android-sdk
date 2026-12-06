@@ -30,6 +30,21 @@ class Track internal constructor(
     private val views = ArrayList<Any>()
     private var cover = Cover.NONE
 
+    /** Told about every view attached (`true`) or detached (`false`), outside the lock. Adaptive stream uses it. */
+    @Volatile
+    internal var viewListener: ((track: Track, view: Any, attached: Boolean) -> Unit)? = null
+
+    private fun tell(view: Any, attached: Boolean) {
+        try {
+            viewListener?.invoke(this, view, attached)
+        } catch (_: Throwable) {
+            // attach and detach never throw.
+        }
+    }
+
+    /** Views this track is attached to, renderers or not. */
+    internal val attachedViews: List<Any> get() = synchronized(this) { views.toList() }
+
     /** The underlying WebRTC track, for custom rendering or processing. Sinks you add yourself are neither blurred by `autoBlur` nor covered by the moderation placeholder. */
     val mediaStreamTrack: MediaStreamTrack? get() = handle.native as? MediaStreamTrack
 
@@ -40,6 +55,9 @@ class Track internal constructor(
      * Render the track into [renderer]. The SDK initialises the renderer with its shared EGL
      * context if you have not done so. Attaching the same renderer twice is a no-op. Never throws.
      * Call from the main thread. No-op for audio tracks.
+     *
+     * The track keeps the renderer (and so its activity) until it is detached: call [detach] when
+     * the view is destroyed, or a rotation leaves the old activity in memory for the rest of the call.
      */
     fun attach(renderer: SurfaceViewRenderer): SurfaceViewRenderer {
         attachView(renderer)
@@ -70,19 +88,24 @@ class Track internal constructor(
                 // attach never throws.
             }
         }
+        tell(view, true)
     }
 
-    internal fun detachView(view: Any?): List<Any> = synchronized(this) {
-        val targets = if (view == null) views.toList() else views.filter { it === view }
-        for (v in targets) {
-            try {
-                binder.unbind(handle, v, cover)
-            } catch (_: Throwable) {
-                // detach never throws.
+    internal fun detachView(view: Any?): List<Any> {
+        val targets = synchronized(this) {
+            val targets = if (view == null) views.toList() else views.filter { it === view }
+            for (v in targets) {
+                try {
+                    binder.unbind(handle, v, cover)
+                } catch (_: Throwable) {
+                    // detach never throws.
+                }
+                views.removeAll { it === v }
             }
-            views.removeAll { it === v }
+            targets
         }
-        targets
+        for (v in targets) tell(v, false)
+        return targets
     }
 
     /** Blur, black out or uncover every attached view (and views attached later). */
@@ -96,20 +119,30 @@ class Track internal constructor(
     internal val currentCover: Cover get() = synchronized(this) { cover }
 
     /** Hand the attached views to the track that replaces this one after a rejoin (same media, new sid). */
-    internal fun releaseViews(): List<Any> = synchronized(this) {
-        val out = views.toList()
-        views.clear()
-        if (cover != Cover.NONE) for (v in out) runCatching { binder.setCover(handle, v, cover, Cover.NONE) }
-        out
+    internal fun releaseViews(): List<Any> {
+        val out = synchronized(this) {
+            val out = views.toList()
+            views.clear()
+            if (cover != Cover.NONE) for (v in out) runCatching { binder.setCover(handle, v, cover, Cover.NONE) }
+            out
+        }
+        for (v in out) tell(v, false)
+        return out
     }
 
     /** Counterpart of [releaseViews]; the views are still bound to the same media. */
-    internal fun adoptViews(carried: List<Any>) = synchronized(this) {
-        for (v in carried) {
-            if (views.any { it === v }) continue
-            views.add(v)
-            if (cover != Cover.NONE) runCatching { binder.setCover(handle, v, Cover.NONE, cover) }
+    internal fun adoptViews(carried: List<Any>) {
+        val adopted = synchronized(this) {
+            val adopted = ArrayList<Any>()
+            for (v in carried) {
+                if (views.any { it === v }) continue
+                views.add(v)
+                adopted.add(v)
+                if (cover != Cover.NONE) runCatching { binder.setCover(handle, v, Cover.NONE, cover) }
+            }
+            adopted
         }
+        for (v in adopted) tell(v, true)
     }
 }
 
@@ -188,10 +221,19 @@ class RemoteTrackPublication internal constructor(
     override var track: Track? = null
         internal set
 
-    /** Highest quality wanted for this subscription. Default [VideoQuality.AUTO]. */
+    /**
+     * Highest quality wanted for this subscription. Default [VideoQuality.AUTO]. With adaptive
+     * stream on, the server is asked for the lower of this and what the views call for.
+     */
     @Volatile
     var quality: VideoQuality = VideoQuality.AUTO
         internal set
+
+    /** Adaptive stream: a view is on screen. `null` when it has no say. Room-confined. */
+    internal var autoVisible: Boolean? = null
+
+    /** Adaptive stream: quality the rendered size calls for. Room-confined. */
+    internal var autoQuality: VideoQuality? = null
 
     /**
      * True while the server has stopped sending this subscription because the downlink cannot
@@ -400,46 +442,101 @@ class LocalParticipant internal constructor(
  */
 sealed class RoomEvent {
     /** A remote participant joined. Not emitted for participants already present at connect. */
-    data class ParticipantJoined(val participant: RemoteParticipant) : RoomEvent()
+    class ParticipantJoined internal constructor(val participant: RemoteParticipant) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant)
+        override fun equals(other: Any?): Boolean = other is ParticipantJoined && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "ParticipantJoined(participant=$participant)"
+    }
 
-    /** A remote participant left. Their tracks were unpublished first. */
-    data class ParticipantLeft(val participant: RemoteParticipant) : RoomEvent()
+    /**
+     * A remote participant left. Their tracks were unpublished first. [reason] is the server's
+     * `participantLeft.reason` (`"left"`, `"kicked"`, `"banned"`, `"replaced"`, `"timeout"`,
+     * `"account_suspended"`, `"moderation"`, `"server_restart"`, ...; treat unknown values as
+     * opaque), or `null` when the SDK found them gone while reconnecting. Since `0.1.0-beta.2`.
+     */
+    class ParticipantLeft internal constructor(val participant: RemoteParticipant, val reason: String? = null) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, reason)
+        override fun equals(other: Any?): Boolean = other is ParticipantLeft && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "ParticipantLeft(participant=$participant, reason=$reason)"
+    }
 
     /** A publication appeared (local or remote). */
-    data class TrackPublished(val participant: Participant, val publication: TrackPublication) : RoomEvent()
+    class TrackPublished internal constructor(val participant: Participant, val publication: TrackPublication) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication)
+        override fun equals(other: Any?): Boolean = other is TrackPublished && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackPublished(participant=$participant, publication=$publication)"
+    }
 
     /** A publication went away (local or remote). */
-    data class TrackUnpublished(val participant: Participant, val publication: TrackPublication) : RoomEvent()
+    class TrackUnpublished internal constructor(val participant: Participant, val publication: TrackPublication) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication)
+        override fun equals(other: Any?): Boolean = other is TrackUnpublished && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackUnpublished(participant=$participant, publication=$publication)"
+    }
 
     /** A remote track is ready to attach. */
-    data class TrackSubscribed(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val track: Track) : RoomEvent()
+    class TrackSubscribed internal constructor(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val track: Track) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, track)
+        override fun equals(other: Any?): Boolean = other is TrackSubscribed && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackSubscribed(participant=$participant, publication=$publication, track=$track)"
+    }
 
     /** A remote track stopped being received and was detached. */
-    data class TrackUnsubscribed(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val track: Track) : RoomEvent()
+    class TrackUnsubscribed internal constructor(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val track: Track) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, track)
+        override fun equals(other: Any?): Boolean = other is TrackUnsubscribed && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackUnsubscribed(participant=$participant, publication=$publication, track=$track)"
+    }
 
     /** A publication was muted or unmuted. */
-    data class TrackMuted(val participant: Participant, val publication: TrackPublication, val muted: Boolean) : RoomEvent()
+    class TrackMuted internal constructor(val participant: Participant, val publication: TrackPublication, val muted: Boolean) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, muted)
+        override fun equals(other: Any?): Boolean = other is TrackMuted && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackMuted(participant=$participant, publication=$publication, muted=$muted)"
+    }
 
     /** A video track was flagged or cleared. The participant may be you. */
-    data class Moderation(
+    class Moderation internal constructor(
         val participant: Participant,
         val publication: TrackPublication,
         val state: ModerationState,
         val category: ModerationCategory,
         val action: ModerationAction,
-    ) : RoomEvent()
+        /**
+         * Id of the moderation incident (`inc_...`), the same id as in the REST API and webhooks.
+         * `null` when the server sent none. Since `0.1.0-beta.2`.
+         */
+        val incidentId: String? = null,
+    ) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, state, category, action, incidentId)
+        override fun equals(other: Any?): Boolean = other is Moderation && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "Moderation(participant=$participant, publication=$publication, state=$state, category=$category, action=$action, incidentId=$incidentId)"
+    }
 
     /**
      * Moderation became unavailable or recovered for this room, or the region that analyses its
      * frames changed. An event with `available == true` whose [processedIn] differs from before
      * is a fail-over, not a recovery: nothing was interrupted.
      */
-    data class ModerationStatus(
+    class ModerationStatus internal constructor(
         val available: Boolean,
         val failMode: ModerationFailMode,
         /** Region that analyses the frames from now on; `null` when unknown or nowhere. */
         val processedIn: String? = null,
-    ) : RoomEvent()
+    ) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(available, failMode, processedIn)
+        override fun equals(other: Any?): Boolean = other is ModerationStatus && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "ModerationStatus(available=$available, failMode=$failMode, processedIn=$processedIn)"
+    }
 
     /**
      * One video track stopped being analysed, or is analysed again, while moderation as a whole
@@ -447,7 +544,7 @@ sealed class RoomEvent {
      * does not forward the track, and the SDK shows a black placeholder on the renderers
      * attached to it (whatever `autoBlur` says). The participant may be you.
      */
-    data class TrackModerationStatus(
+    class TrackModerationStatus internal constructor(
         val participant: Participant,
         val publication: TrackPublication,
         /** The track's new [TrackPublication.moderation]: `UNAVAILABLE`, `CLEAR` or `FLAGGED`. */
@@ -460,25 +557,55 @@ sealed class RoomEvent {
         val reason: String?,
         /** What happens to this track while it is `UNAVAILABLE`. */
         val failMode: ModerationFailMode,
-    ) : RoomEvent()
+    ) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, moderation, reason, failMode)
+        override fun equals(other: Any?): Boolean = other is TrackModerationStatus && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackModerationStatus(participant=$participant, publication=$publication, moderation=$moderation, reason=$reason, failMode=$failMode)"
+    }
 
     /** The connection was lost and a reconnect attempt is starting. Emitted once per attempt. */
-    data class Reconnecting(val attempt: Int, val delayMs: Long) : RoomEvent()
+    class Reconnecting internal constructor(val attempt: Int, val delayMs: Long) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(attempt, delayMs)
+        override fun equals(other: Any?): Boolean = other is Reconnecting && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "Reconnecting(attempt=$attempt, delayMs=$delayMs)"
+    }
 
     /**
      * The connection is back. `resumed == false` means the SDK joined again: sids changed, local
      * tracks were republished and subscriptions restored.
      */
-    data class Reconnected(val resumed: Boolean) : RoomEvent()
+    class Reconnected internal constructor(val resumed: Boolean) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(resumed)
+        override fun equals(other: Any?): Boolean = other is Reconnected && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "Reconnected(resumed=$resumed)"
+    }
 
     /** The room ended. Final; emitted exactly once per room. */
-    data class Disconnected(val reason: DisconnectReason, val error: PurpleumeException? = null) : RoomEvent()
+    class Disconnected internal constructor(val reason: DisconnectReason, val error: PurpleumeException? = null) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(reason, error)
+        override fun equals(other: Any?): Boolean = other is Disconnected && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "Disconnected(reason=$reason, error=$error)"
+    }
 
     /** A participant's connection quality changed. */
-    data class ConnectionQualityChanged(val participant: Participant, val quality: ConnectionQuality) : RoomEvent()
+    class ConnectionQualityChanged internal constructor(val participant: Participant, val quality: ConnectionQuality) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, quality)
+        override fun equals(other: Any?): Boolean = other is ConnectionQualityChanged && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "ConnectionQualityChanged(participant=$participant, quality=$quality)"
+    }
 
     /** The server throttled this client. The room stays connected. */
-    data class RateLimited(val retryAfterMs: Long?) : RoomEvent()
+    class RateLimited internal constructor(val retryAfterMs: Long?) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(retryAfterMs)
+        override fun equals(other: Any?): Boolean = other is RateLimited && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "RateLimited(retryAfterMs=$retryAfterMs)"
+    }
 
     /**
      * A plan or project limit stopped an operation. The room stays connected. [limit] is the
@@ -486,17 +613,32 @@ sealed class RoomEvent {
      * server names none: the limit the refused operation is subject to, or `"unknown"`. Treat
      * unknown values as opaque.
      */
-    data class LimitExceeded(val limit: String, val message: String) : RoomEvent()
+    class LimitExceeded internal constructor(val limit: String, val message: String) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(limit, message)
+        override fun equals(other: Any?): Boolean = other is LimitExceeded && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "LimitExceeded(limit=$limit, message=$message)"
+    }
 
     /**
      * The server stopped sending a subscribed video track: the downlink cannot carry it.
      * [reason] is `"bandwidth"` today; values the SDK does not know are reported as `"bandwidth"`.
      */
-    data class TrackPaused(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val reason: String) : RoomEvent()
+    class TrackPaused internal constructor(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val reason: String) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, reason)
+        override fun equals(other: Any?): Boolean = other is TrackPaused && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackPaused(participant=$participant, publication=$publication, reason=$reason)"
+    }
 
     /**
      * A paused track is being sent again. Not emitted when the pause ends because the
      * subscription ended. [reason] is why it had been paused.
      */
-    data class TrackResumed(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val reason: String) : RoomEvent()
+    class TrackResumed internal constructor(val participant: RemoteParticipant, val publication: RemoteTrackPublication, val reason: String) : RoomEvent() {
+        private fun fields(): List<Any?> = listOf(participant, publication, reason)
+        override fun equals(other: Any?): Boolean = other is TrackResumed && other.fields() == fields()
+        override fun hashCode(): Int = fields().hashCode()
+        override fun toString(): String = "TrackResumed(participant=$participant, publication=$publication, reason=$reason)"
+    }
 }

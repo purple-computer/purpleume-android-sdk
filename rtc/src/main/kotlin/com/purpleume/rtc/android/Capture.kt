@@ -20,6 +20,7 @@ import com.purpleume.rtc.internal.CameraControl
 import com.purpleume.rtc.internal.MediaCapture
 import com.purpleume.rtc.internal.MediaHandle
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -28,11 +29,16 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStreamTrack
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+/** How long publishing a camera waits for its first frame to learn the real size. */
+private const val FIRST_FRAME_TIMEOUT_MS = 2_000L
 
 /** The SDK checks permissions and reports them as errors; asking the user is the application's job. */
 internal fun hasPermission(context: Context, permission: String): Boolean =
@@ -45,13 +51,24 @@ private class CameraMedia(
     private val helper: SurfaceTextureHelper,
     private val enumerator: Camera2Enumerator,
     private var facing: CameraFacing,
+    /** The size of the first frame, as displayed (rotation applied): what the layers are made from. */
     width: Int,
     height: Int,
+    /** The size asked of the camera, used again when capture restarts. */
+    private val captureWidth: Int,
+    private val captureHeight: Int,
     private val fps: Int,
 ) : NativeMedia(track, width, height), CameraControl {
     private val videoTrack = track
     private var capturing = true
     private var released = false
+
+    /** The camera failed or was taken by another app while capturing: the publication ends. */
+    @Synchronized
+    fun lost() {
+        if (released || !capturing) return
+        onEnded?.invoke()
+    }
 
     override suspend fun switchCamera(): CameraFacing {
         if (enumerator.deviceNames.size < 2) throw err(PurpleumeErrorCode.DEVICE_NOT_FOUND, "this device has a single camera")
@@ -81,7 +98,7 @@ private class CameraMedia(
     override fun resume() {
         if (released || capturing) return
         capturing = true
-        runCatching { capturer.startCapture(width, height, fps) }
+        runCatching { capturer.startCapture(captureWidth, captureHeight, fps) }
     }
 
     @Synchronized
@@ -129,7 +146,22 @@ internal class AndroidCapture(private val context: Context) : MediaCapture {
         } ?: throw err(PurpleumeErrorCode.DEVICE_NOT_FOUND, "no camera matches the request")
 
         val factory = RtcEngine.factory(context)
-        val capturer = enumerator.createCapturer(name, null)
+        var media: CameraMedia? = null
+        val events = object : CameraVideoCapturer.CameraEventsHandler {
+            override fun onCameraError(error: String?) {
+                media?.lost()
+            }
+
+            override fun onCameraDisconnected() {
+                media?.lost()
+            }
+
+            override fun onCameraFreezed(error: String?) = Unit
+            override fun onCameraOpening(cameraName: String?) = Unit
+            override fun onFirstFrameAvailable() = Unit
+            override fun onCameraClosed() = Unit
+        }
+        val capturer = enumerator.createCapturer(name, events)
             ?: throw err(PurpleumeErrorCode.DEVICE_NOT_FOUND, "the camera could not be opened")
         val source = factory.createVideoSource(false)
         val helper = SurfaceTextureHelper.create("PurpleumeCamera", RtcEngine.egl().eglBaseContext)
@@ -144,7 +176,32 @@ internal class AndroidCapture(private val context: Context) : MediaCapture {
         }
         val track = factory.createVideoTrack("camera-" + UUID.randomUUID(), source)
         val facing = if (enumerator.isFrontFacing(name)) CameraFacing.FRONT else CameraFacing.BACK
-        return CameraMedia(track, source, capturer, helper, enumerator, facing, options.width, options.height, options.frameRate)
+        // The camera picks the nearest size it supports, and a phone held upright turns it: the
+        // layers are sized from what the first frame shows, not from what was asked.
+        val (w, h) = firstFrameSize(track) ?: (options.width to options.height)
+        return CameraMedia(track, source, capturer, helper, enumerator, facing, w, h, options.width, options.height, options.frameRate)
+            .also { media = it }
+    }
+
+    /** Width and height of the first frame as displayed, or `null` when none comes in time. */
+    private suspend fun firstFrameSize(track: VideoTrack): Pair<Int, Int>? {
+        var sink: VideoSink? = null
+        return try {
+            withTimeoutOrNull(FIRST_FRAME_TIMEOUT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    val got = AtomicBoolean(false)
+                    val s = VideoSink { frame ->
+                        val size = frame.rotatedWidth to frame.rotatedHeight
+                        // Frames come on the capture thread, one after another: resume once.
+                        if (size.first > 0 && size.second > 0 && got.compareAndSet(false, true)) cont.resume(size)
+                    }
+                    sink = s
+                    track.addSink(s)
+                }
+            }
+        } finally {
+            sink?.let { runCatching { track.removeSink(it) } }
+        }
     }
 
     override suspend fun microphone(options: MicrophoneOptions): MediaHandle {

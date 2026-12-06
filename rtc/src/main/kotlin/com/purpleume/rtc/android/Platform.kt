@@ -27,6 +27,7 @@ import com.purpleume.rtc.TextureViewRenderer
 import com.purpleume.rtc.defaultEdgeChooser
 import com.purpleume.rtc.internal.BlurMode
 import com.purpleume.rtc.internal.Cover
+import com.purpleume.rtc.internal.ForegroundTracker
 import com.purpleume.rtc.internal.LogSink
 import com.purpleume.rtc.internal.MediaHandle
 import com.purpleume.rtc.internal.SignalSocket
@@ -184,7 +185,10 @@ private class NetworkMonitor(context: Context, private val onChange: () -> Unit)
     }
 }
 
-/** Foreground/background of the whole app, from started-activity counts (no androidx dependency). */
+/**
+ * Foreground/background of the whole app, from activity callbacks (no androidx dependency).
+ * Every piece of state lives on the main thread: callbacks arrive there, and [add] posts there.
+ */
 internal object AppLifecycle : Application.ActivityLifecycleCallbacks {
     interface Listener {
         fun onBackground()
@@ -194,50 +198,49 @@ internal object AppLifecycle : Application.ActivityLifecycleCallbacks {
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val main = Handler(Looper.getMainLooper())
     private var registered = false
-    private var started = 0
-    private var foreground = true
 
-    // An activity restart (rotation) stops and starts within milliseconds; that is not "background".
-    private val goBackground = Runnable {
-        if (started == 0 && foreground) {
-            foreground = false
-            listeners.forEach { it.onBackground() }
-        }
+    private val tracker = ForegroundTracker(
+        visibleNow = ::processVisible,
+        schedule = { delayMs, block ->
+            val r = Runnable(block)
+            main.postDelayed(r, delayMs)
+            ({ main.removeCallbacks(r) })
+        },
+        onChange = { foreground -> listeners.forEach { if (foreground) it.onForeground() else it.onBackground() } },
+    )
+
+    /** A visible activity, in front or not. A foreground service alone (125) is not visible. */
+    private fun processVisible(): Boolean {
+        val state = ActivityManager.RunningAppProcessInfo()
+        runCatching { ActivityManager.getMyMemoryState(state) }
+        return state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+            state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
     }
 
-    @Synchronized
     fun add(context: Context, listener: Listener) {
-        if (!registered) {
-            registered = true
-            // Registered late: assume one started activity when the process is visible now.
-            val state = ActivityManager.RunningAppProcessInfo()
-            runCatching { ActivityManager.getMyMemoryState(state) }
-            foreground = state.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
-            started = if (foreground) 1 else 0
-            (context.applicationContext as? Application)?.registerActivityLifecycleCallbacks(this)
+        val app = context.applicationContext as? Application
+        onMain {
+            if (!registered) {
+                registered = true
+                tracker.begin()
+                app?.registerActivityLifecycleCallbacks(this)
+            }
+            listeners.add(listener)
+            if (!tracker.foreground) listener.onBackground()
         }
-        listeners.add(listener)
-        if (!foreground) listener.onBackground()
     }
 
     fun remove(listener: Listener) {
-        listeners.remove(listener)
+        // Through the main thread too, so that it cannot overtake an add() still in the queue.
+        onMain { listeners.remove(listener) }
     }
 
-    override fun onActivityStarted(activity: Activity) {
-        started++
-        main.removeCallbacks(goBackground)
-        if (!foreground) {
-            foreground = true
-            listeners.forEach { it.onForeground() }
-        }
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
-    override fun onActivityStopped(activity: Activity) {
-        started = maxOf(0, started - 1)
-        if (started == 0) main.postDelayed(goBackground, 700)
-    }
-
+    override fun onActivityStarted(activity: Activity) = tracker.activityStarted(activity)
+    override fun onActivityStopped(activity: Activity) = tracker.activityStopped(activity)
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivityResumed(activity: Activity) = Unit
     override fun onActivityPaused(activity: Activity) = Unit
@@ -296,6 +299,7 @@ internal object Platform {
             keepsAliveInBackground = { RoomForegroundService.isRunning },
             onFinalized = cleanup,
             chooseEndpoints = { region, homeUrl, apiUrl, exclude -> defaultEdgeChooser.choose(region, homeUrl, apiUrl, exclude) },
+            watcher = AndroidViewWatcher,
         )
         val room = Room.connectWith(token, options, deps)
         roomRef = WeakReference(room)

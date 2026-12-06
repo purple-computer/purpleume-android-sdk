@@ -5,6 +5,7 @@ import com.purpleume.rtc.internal.Direction
 import com.purpleume.rtc.internal.IceState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -54,7 +55,8 @@ class RoomTest {
         assertEquals("pa_local_1", room.localParticipant.sid)
         assertEquals("user-42", room.localParticipant.identity)
         assertTrue(room.localParticipant.isLocal)
-        assertEquals(ParticipantPermissions(true, true, TrackSource.entries.toList()), room.localParticipant.permissions)
+        // No `joined.data`: the server offers no messages, so none can be sent.
+        assertEquals(ParticipantPermissions(true, true, TrackSource.entries.toList(), canSendMessages = false), room.localParticipant.permissions)
     }
 
     @Test
@@ -162,6 +164,37 @@ class RoomTest {
         job.cancel()
         settle()
         assertTrue(thrown is CancellationException)
+        assertNotNull(ws.closedByClient)
+        assertEquals(1, finalized)
+    }
+
+    @Test
+    fun `cancelling the caller after join was sent leaves the session`() = roomTest {
+        // Otherwise the server holds it for the resume window and the others see a ghost.
+        net.silent = true
+        val job = scope.launch { connect() }
+        settle()
+        assertEquals(listOf("join"), ws.sent.map { it.getString("type") })
+        job.cancel()
+        settle()
+        assertEquals(listOf("join", "leave"), ws.sent.map { it.getString("type") })
+        assertNotNull(ws.closedByClient)
+        assertEquals(1, finalized)
+    }
+
+    @Test
+    fun `cancelling the caller just as the room is joined leaves the session`() = roomTest {
+        // The room is set up, but the cancelled caller never gets it to disconnect it.
+        var returned = false
+        lateinit var job: Job
+        peers.onCreate = { job.cancel() }
+        job = scope.launch {
+            connect()
+            returned = true
+        }
+        settle()
+        assertFalse(returned)
+        assertEquals(1, ws.sentOf("leave").size)
         assertNotNull(ws.closedByClient)
         assertEquals(1, finalized)
     }
@@ -1328,6 +1361,30 @@ class RoomTest {
     }
 
     @Test
+    fun `messages that arrive right behind joined are kept and handled in order, on connect and on reconnect`() = roomTest {
+        // The reader queues the next frames before the room has picked up `joined` (O3 MB1).
+        net.afterJoined = { s ->
+            s.push(msg("participantJoined").put("participant", wireParticipant("pa_cy", "user-9")))
+            s.push(msg("participantLeft").put("participantSid", "pa_cy").put("reason", "left"))
+            s.push(msg("participantJoined").put("participant", wireParticipant("pa_dz", "user-10")))
+        }
+        val room = connect()
+        settle()
+        assertNull("joined, then left: the order was kept", room.remoteParticipants["user-9"])
+        assertNotNull(room.remoteParticipants["user-10"])
+
+        // The same on the reconnect path, without a resume (a new session).
+        net.acceptResume = false
+        net.afterJoined = { s -> s.push(msg("participantJoined").put("participant", wireParticipant("pa_ex", "user-11"))) }
+        ws.serverClose(1006)
+        advance(150)
+        settle()
+        assertTrue(eventsOf<RoomEvent.Reconnected>().isNotEmpty())
+        assertNotNull(room.remoteParticipants["user-11"])
+        assertEquals(listOf("user-11"), eventsOf<RoomEvent.ParticipantJoined>().map { it.participant.identity })
+    }
+
+    @Test
     fun `after a resume a pause the server names again right after joined is confirmation, not news`() = roomTest {
         withBen(wireTrack("tr_a"), wireTrack("tr_b", source = "screen"))
         val room = connect()
@@ -1919,6 +1976,19 @@ class RoomTest {
         advance(60_000)
         assertEquals(1, eventsOf<RoomEvent.Reconnecting>().size)
         assertEquals(DisconnectReason.CLIENT_INITIATED, eventsOf<RoomEvent.Disconnected>().single().reason)
+    }
+
+    @Test
+    fun `disconnect while rejoining leaves the session`() = roomTest {
+        val room = connect()
+        net.silent = true
+        ws.serverClose(1006)
+        advance(5_000)
+        assertEquals(2, net.sockets.size)
+        assertEquals(listOf("join"), ws.sent.map { it.getString("type") })
+        room.disconnect()
+        assertEquals(listOf("join", "leave"), ws.sent.map { it.getString("type") })
+        assertNotNull(ws.closedByClient)
     }
 
     // --- stats and quality ---------------------------------------------------

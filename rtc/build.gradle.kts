@@ -1,10 +1,11 @@
 plugins {
     id("com.android.library")
     `maven-publish`
+    id("org.jetbrains.kotlinx.binary-compatibility-validator") version "0.18.1"
 }
 
 group = "com.purpleume"
-version = "0.1.0-beta.0" // the same as SDK_VERSION in Room.kt
+version = "0.1.0-beta.2" // the same as SDK_VERSION in Room.kt
 
 // LICENSE and NOTICE (Apache-2.0, Purple Computer, Inc.) travel inside the AAR's classes.jar and
 // the sources jar as Java resources. They live under a path of their own, not META-INF/LICENSE,
@@ -132,3 +133,35 @@ publishing {
         }
     }
 }
+
+// --- Public API compatibility (binary-compatibility-validator) -------------------------------
+// The plugin configures itself only next to the kotlin-android plugin, which AGP 9's built-in
+// Kotlin does not apply, so its tasks are wired here by hand on the release classes.
+// `./gradlew :rtc:apiDump` writes api/rtc.api after an intended API change; `apiCheck` (run by
+// `check` and before every unit-test run) fails on any other change of the public API.
+val apiValidatorRuntime: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies {
+    // What the plugin would add itself; the metadata reader matches the Kotlin of AGP 9.2 (2.2.10).
+    apiValidatorRuntime("org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.10")
+    apiValidatorRuntime("org.ow2.asm:asm:9.6")
+    apiValidatorRuntime("org.ow2.asm:asm-tree:9.6")
+}
+val apiBuild by tasks.registering(kotlinx.validation.KotlinApiBuildTask::class) {
+    dependsOn("compileReleaseKotlin")
+    inputClassesDirs.from(layout.buildDirectory.dir("intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes"))
+    outputApiFile.set(layout.buildDirectory.file("api/rtc.api"))
+    runtimeClasspath.from(apiValidatorRuntime)
+}
+val apiCheck by tasks.registering(kotlinx.validation.KotlinApiCompareTask::class) {
+    projectApiFile.set(layout.projectDirectory.file("api/rtc.api"))
+    generatedApiFile.set(apiBuild.flatMap { it.outputApiFile })
+}
+tasks.register<Copy>("apiDump") {
+    from(apiBuild.flatMap { it.outputApiFile })
+    into(layout.projectDirectory.dir("api"))
+}
+tasks.named("check") { dependsOn(apiCheck) }
+tasks.matching { it.name == "testDebugUnitTest" }.configureEach { dependsOn(apiCheck) }

@@ -5,6 +5,8 @@ import com.purpleume.rtc.internal.CameraControl
 import com.purpleume.rtc.internal.CloseAction
 import com.purpleume.rtc.internal.CloseInfo
 import com.purpleume.rtc.internal.Direction
+import com.purpleume.rtc.internal.DroppingFlow
+import com.purpleume.rtc.internal.EVENT_BUFFER
 import com.purpleume.rtc.internal.IceCandidateInit
 import com.purpleume.rtc.internal.IceServer
 import com.purpleume.rtc.internal.IceState
@@ -26,7 +28,12 @@ import com.purpleume.rtc.internal.SignalingConnection
 import com.purpleume.rtc.internal.SocketFactory
 import com.purpleume.rtc.internal.StatsSample
 import com.purpleume.rtc.internal.TokenClaims
+import com.purpleume.rtc.internal.AdaptiveSettings
 import com.purpleume.rtc.internal.ViewBinder
+import com.purpleume.rtc.internal.ViewSight
+import com.purpleume.rtc.internal.ViewWatcher
+import com.purpleume.rtc.internal.adaptiveState
+import com.purpleume.rtc.internal.lowerQuality
 import com.purpleume.rtc.internal.cameraBitrate
 import com.purpleume.rtc.internal.capBitrate
 import com.purpleume.rtc.internal.classifyClose
@@ -40,21 +47,22 @@ import com.purpleume.rtc.internal.qualityOf
 import com.purpleume.rtc.internal.reasonWithoutRetry
 import com.purpleume.rtc.internal.reconnectDelay
 import com.purpleume.rtc.internal.regionUrl
+import com.purpleume.rtc.internal.reconnectExhausted
 import com.purpleume.rtc.internal.resolvePolicy
 import com.purpleume.rtc.internal.resolveUrl
 import com.purpleume.rtc.internal.screenBitrate
+import com.purpleume.rtc.internal.screenEncodings
+import com.purpleume.rtc.internal.screenShareSize
 import com.purpleume.rtc.internal.sendEncodings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,11 +73,14 @@ import kotlin.math.roundToLong
 
 /** How long `publish*` and `subscribe` wait for the server before failing with `timeout`. */
 internal const val OPERATION_TIMEOUT_MS = 15_000L
+
+/** How long [ConnectOptions.getToken] may take before the attempt counts as failed. */
+internal const val TOKEN_TIMEOUT_MS = 10_000L
 private const val QUALITY_INTERVAL_MS = 5_000L
 
 /** ICE often recovers from `disconnected` by itself; restart only when it does not. */
 private const val ICE_DISCONNECTED_GRACE_MS = 3_000L
-internal const val SDK_VERSION = "0.1.0-beta.0"
+internal const val SDK_VERSION = "0.1.0-beta.2"
 
 /** `trackModerationStatus` messages kept for tracks of our own whose sid the answer has not told us yet. */
 private const val MAX_EARLY_STATUS = 16
@@ -99,7 +110,22 @@ internal class RoomDeps(
      * `(region, homeUrl, apiUrl, exclude)`. `null`: always the home.
      */
     val chooseEndpoints: (suspend (region: String, homeUrl: String, apiUrl: String, exclude: List<String>) -> List<ConnectionInfo>)? = null,
+    /** Watches the views of remote video for adaptive stream. The default watches nothing. */
+    val watcher: ViewWatcher = ViewWatcher { _, _, _ -> {} },
 )
+
+/** One view adaptive stream watches, and what it showed the last time it was reported. */
+private class WatchedView(val publication: RemoteTrackPublication) {
+    var sight = ViewSight(visible = true, heightPx = null)
+    var stop: () -> Unit = {}
+}
+
+/** One run of adaptive stream, from [Room.autoPrioritizeVisible] until it is stopped. */
+private class AdaptiveRun(val settings: AdaptiveSettings) {
+    val views = LinkedHashMap<Any, WatchedView>()
+    val dirty = LinkedHashSet<RemoteTrackPublication>()
+    var flush: Job? = null
+}
 
 /** Something the local participant publishes, or is about to. Survives a rejoin. */
 private class PubSlot(
@@ -119,6 +145,9 @@ private class PubSlot(
 
     /** The server muted the track (REST): only the server can unmute it. */
     var serverMuted = false
+
+    /** The SDK muted the camera when the app went to the background; it unmutes it on return. */
+    var backgroundMuted = false
 
     /** Views to hand to the next Track object after a rejoin. */
     var carry: List<Any> = emptyList()
@@ -202,7 +231,13 @@ class Room private constructor(
             val claims = decodeToken(token)
             val endpoints = endpointsFor(claims, options, deps, null)
             val room = Room(token, claims, endpoints, options, deps)
-            withContext(deps.scope.coroutineContext.minusKey(Job)) { room.start() }
+            try {
+                withContext(deps.scope.coroutineContext.minusKey(Job)) { room.start() }
+            } catch (c: CancellationException) {
+                // Cancelled just as the room was joined: nobody gets the room to disconnect it.
+                withContext(NonCancellable) { room.disconnect() }
+                throw c
+            }
             return room
         }
 
@@ -251,16 +286,36 @@ class Room private constructor(
     private val log = Logger(options.logLevel, deps.logSink)
 
     private val _state = MutableStateFlow(RoomState.CONNECTING)
-    private val _events = MutableSharedFlow<RoomEvent>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _events = DroppingFlow<RoomEvent>(EVENT_BUFFER) { lost ->
+        log.warn("room.events dropped $lost events: a collector is too slow (up to $EVENT_BUFFER are buffered); this warning is shown once")
+    }
 
     /** Current lifecycle state. */
     val state: StateFlow<RoomState> = _state.asStateFlow()
 
     /**
      * Room events. A hot flow without replay: collect before you care (events are buffered up
-     * to 256 for a slow collector, then the oldest are dropped).
+     * to 256 for a slow collector, then the oldest are dropped, with a warning in the log the first time).
      */
-    val events: SharedFlow<RoomEvent> = _events.asSharedFlow()
+    val events: SharedFlow<RoomEvent> = _events
+
+    private val _messages = DroppingFlow<RoomMessage>(EVENT_BUFFER) { lost ->
+        log.warn("room.messages dropped $lost messages: a collector is too slow (up to $EVENT_BUFFER are buffered); this warning is shown once")
+    }
+    private val _messagesState = MutableStateFlow(MessagesState.OFF)
+
+    /**
+     * Messages that arrive ([ConnectOptions.messages]). A hot flow without replay, apart from
+     * [events] so that a busy chat cannot push those out: up to 256 are buffered for a slow
+     * collector, then the oldest are dropped, with a warning in the log the first time.
+     */
+    val messages: SharedFlow<RoomMessage> = _messages
+
+    /**
+     * Whether messages can be sent and received right now. From `CONNECTING` back to `OPEN`
+     * means that messages may have been missed in between.
+     */
+    val messagesState: StateFlow<MessagesState> = _messagesState.asStateFlow()
 
     /** Test hook: sees every event synchronously, on the room's dispatcher. */
     internal var eventTap: ((RoomEvent) -> Unit)? = null
@@ -287,6 +342,14 @@ class Room private constructor(
     /** Everyone else, keyed by identity (an immutable snapshot). */
     @Volatile
     var remoteParticipants: Map<String, RemoteParticipant> = emptyMap()
+        private set
+
+    /**
+     * The limits the server applies to this session (`joined.limits`), updated on every resume
+     * and rejoin. [RoomLimits.maxResolution] `"audio"` means video cannot be published.
+     */
+    @Volatile
+    var limits: RoomLimits = RoomLimits()
         private set
 
     /** Latest moderation availability for this room, and where its frames are analysed. */
@@ -322,6 +385,25 @@ class Room private constructor(
     private val autoBlur = options.moderation.autoBlur
     private val policy = resolvePolicy(options.reconnect)
     private val getToken = options.getToken
+
+    /** Only with [ConnectOptions.messages]. */
+    private val messageConnection: MessageConnection? = if (!options.messages) {
+        null
+    } else {
+        MessageConnection(scope, deps.sockets, log, deps.now, deps.random, _messagesState) { m ->
+            m.participant = m.from?.let { bySid[it.sid] }
+            _messages.tryEmit(m)
+        }
+    }
+
+    /** Nothing that goes wrong with the messages may reach the call. */
+    private fun onMessages(block: MessageConnection.() -> Unit) {
+        try {
+            messageConnection?.block()
+        } catch (e: Throwable) {
+            log.error("messages failed", e)
+        }
+    }
 
     private var signal: SignalingConnection? = null
 
@@ -373,6 +455,46 @@ class Room private constructor(
     }
 
     /**
+     * Send a small text message to everyone else in the room, or to the identities in [to] (up
+     * to 16). Returns when the server has accepted it. Messages are not stored: they reach
+     * whoever has messages open at that moment. After `TIMEOUT` or `CONNECTION_FAILED` it may
+     * have been delivered all the same.
+     *
+     * @param payload 1 to 4096 bytes of UTF-8.
+     * @param topic tells kinds of messages apart, for example `"chat"`: 1 to 64 letters, digits or `_ . : -`.
+     * @throws PurpleumeException `NOT_CONNECTED` (see [messagesState]), `INVALID_REQUEST`,
+     * `FORBIDDEN` (the token does not allow it), `NOT_FOUND` (none of [to] is in the room),
+     * `RATE_LIMITED`, `TIMEOUT`, `CONNECTION_FAILED`.
+     */
+    suspend fun sendMessage(payload: String, topic: String? = null, to: List<String>? = null): SentMessage = onRoom {
+        val m = messageConnection
+            ?: throw err(PurpleumeErrorCode.NOT_CONNECTED, "connect with ConnectOptions(messages = true) to use messages", retryable = false)
+        m.send(payload, topic, to)
+    }
+
+    /**
+     * Adaptive stream: let what is on screen decide what is received. Off by default.
+     *
+     * For every remote video track attached through [Track.attach], the SDK watches its views
+     * (position on screen and size, at each frame the window draws) and
+     * - puts tracks with a view on screen ahead of those scrolled away or hidden, within the same
+     *   [RemoteTrackPublication.priority];
+     * - requests [VideoQuality.LOW] while no view is visible or the view is at most
+     *   [AdaptiveStreamOptions.lowMaxHeight] pixels high, [VideoQuality.MEDIUM] up to
+     *   [AdaptiveStreamOptions.mediumMaxHeight], and no cap above that.
+     *
+     * [RemoteTrackPublication.setQuality] still applies as an upper bound, and tracks you render
+     * yourself (sinks on [Track.mediaStreamTrack]) are left alone. Calling it again replaces the
+     * previous options. Call [AutoCloseable.close] on the result to turn it off; what it asked for
+     * is then undone. Never throws.
+     */
+    fun autoPrioritizeVisible(options: AdaptiveStreamOptions = AdaptiveStreamOptions()): AutoCloseable {
+        val run = AdaptiveRun(AdaptiveSettings(options))
+        scope.launch { startAdaptive(run) }
+        return AutoCloseable { scope.launch { if (adaptive === run) stopAdaptive() } }
+    }
+
+    /**
      * Leave the room: stops tracks the SDK captured, detaches all tracks, and emits
      * `Disconnected(CLIENT_INITIATED)`. Safe to call in any state and more than once. Never throws.
      */
@@ -414,6 +536,7 @@ class Room private constructor(
                 try {
                     val (s, joined) = openAndJoin(token, null)
                     adopt(s, joined, askedResume = false, initial = true)
+                    options.adaptiveStream?.let { startAdaptive(AdaptiveRun(AdaptiveSettings(it))) }
                     return
                 } catch (e: JoinFailure) {
                     // Before `joined`, an unreachable or unavailable node is passed over for the next one.
@@ -426,7 +549,6 @@ class Room private constructor(
             abandon()
             throw e.error
         } catch (c: CancellationException) {
-            connecting?.close()
             abandon()
             throw c
         } catch (e: Throwable) {
@@ -475,6 +597,9 @@ class Room private constructor(
                 throw JoinFailure(err(PurpleumeErrorCode.INTERNAL, "unexpected reply to join", retryable = false), 4400)
             }
             return s to reply
+        } catch (c: CancellationException) {
+            s.leave()
+            throw c
         } catch (e: Throwable) {
             s.close()
             throw e
@@ -493,7 +618,7 @@ class Room private constructor(
                 return JoinFailure(error, if (info.local) closeCodeForWire(fatal.optString("code")) else info.code, error.retryAfterMs)
             }
             if (info.local) return JoinFailure(err(PurpleumeErrorCode.CONNECTION_FAILED, message), null)
-            return JoinFailure(err(codeForClose(info.code), "$message (close code ${info.code})"), info.code)
+            return JoinFailure(err(codeForClose(info.code), info.kickedMessage ?: "$message (close code ${info.code})", reason = info.kickedReason), info.code)
         }
         return JoinFailure(toError(e, PurpleumeErrorCode.CONNECTION_FAILED, message), null)
     }
@@ -504,6 +629,19 @@ class Room private constructor(
             m.optJSONObject("room")?.opt("sid") is String && m.optJSONArray("participants") != null
     }
 
+    private fun parseLimits(o: JSONObject): RoomLimits {
+        fun int(k: String) = (o.opt(k) as? Number)?.toInt()
+        return RoomLimits(
+            maxPublishTracks = int("maxPublishTracks"),
+            maxSubscribeTracks = int("maxSubscribeTracks"),
+            maxParticipants = int("maxParticipants"),
+            maxCameraBitrate = int("maxCameraBitrate"),
+            maxScreenBitrate = int("maxScreenBitrate"),
+            maxResolution = (o.opt("maxResolution") as? String)?.ifEmpty { null },
+            maxMessageBytes = int("maxMessageBytes"),
+        )
+    }
+
     private fun permissionsOf(joined: JSONObject): ParticipantPermissions {
         val g = joined.optJSONObject("participant")?.optJSONObject("grants")
         val sources = g?.optJSONArray("sources")?.let { a -> (0 until a.length()).mapNotNull { TrackSource.of(a.opt(it)) } }
@@ -511,6 +649,8 @@ class Room private constructor(
             canPublish = g?.opt("publish") != false,
             canSubscribe = g?.opt("subscribe") != false,
             sources = sources ?: TrackSource.entries.toList(),
+            // Like the Go and Python SDKs: only a session the server offered messages for can send.
+            canSendMessages = joined.optJSONObject("data") != null && g?.opt("message") != false,
         )
     }
 
@@ -533,8 +673,10 @@ class Room private constructor(
         resumeToken = joined.optString("resumeToken", "")
         (joined.opt("resumeWindowMs") as? Number)?.let { resumeWindowMs = it.toLong() }
         joined.optJSONObject("limits")?.let {
-            maxCameraBitrate = it.optInt("maxCameraBitrate", maxCameraBitrate)
-            maxScreenBitrate = it.optInt("maxScreenBitrate", maxScreenBitrate)
+            val l = parseLimits(it)
+            limits = l
+            l.maxCameraBitrate?.let { b -> maxCameraBitrate = b }
+            l.maxScreenBitrate?.let { b -> maxScreenBitrate = b }
         }
         pendingMutes.clear()
         qualityIds.clear()
@@ -562,9 +704,14 @@ class Room private constructor(
         if (resumed) applyResumed(joined) else applyFresh(joined)
         settleAvailability(ownOnly = true)
         startMonitor()
-        if (initial) return
-        if (before != moderationStatus) emitModerationStatus()
-        emit(RoomEvent.Reconnected(resumed))
+        if (!initial) {
+            if (before != moderationStatus) emitModerationStatus()
+            emit(RoomEvent.Reconnected(resumed))
+        }
+        onMessages { update(url, lp.optString("sid"), joined.optJSONObject("data")) }
+        // Messages that arrived between `joined` and this point (for example the
+        // `subscriptionPaused` the server repeats after a resume) are handled now, in order.
+        s.adopted()
     }
 
     private fun emitModerationStatus() {
@@ -840,8 +987,18 @@ class Room private constructor(
 
     // --- negotiation ---------------------------------------------------------
 
-    /** Subscriptions in bandwidth-priority order: highest [RemoteTrackPublication.priority] first, then oldest first. */
-    private fun orderedSubs(): List<SubSlot> = subSlots.values.sortedWith(compareByDescending<SubSlot> { it.publication.priority }.thenBy { it.order })
+    /**
+     * Subscriptions in bandwidth-priority order: highest [RemoteTrackPublication.priority] first,
+     * then (adaptive stream) visible before unknown before hidden, then oldest first.
+     */
+    private fun orderedSubs(): List<SubSlot> = subSlots.values.sortedWith(
+        compareByDescending<SubSlot> { it.publication.priority }
+            .thenByDescending { when (it.publication.autoVisible) { null -> 1; true -> 2; false -> 0 } }
+            .thenBy { it.order },
+    )
+
+    /** The quality to ask the server for: the lower of what the application and adaptive stream want. */
+    private fun wantedQuality(pub: RemoteTrackPublication): VideoQuality = lowerQuality(pub.quality, pub.autoQuality ?: VideoQuality.AUTO)
 
     /** One offer/answer exchange carrying the complete desired state. Driven by the [Negotiator]. */
     private suspend fun performOffer(iceRestart: Boolean) {
@@ -898,7 +1055,7 @@ class Room private constructor(
             val sub = JSONObject().put("mid", mid).put("trackSid", slot.publication.sid)
             // Declarative like the rest of the offer: an omitted quality would reset it to auto.
             if (slot.publication.kind == TrackKind.VIDEO) {
-                slot.sentQuality = slot.publication.quality
+                slot.sentQuality = wantedQuality(slot.publication)
                 sub.put("quality", slot.sentQuality.value)
             }
             subscriptions.put(sub)
@@ -988,11 +1145,12 @@ class Room private constructor(
         val mid = slot.transceiver.mid
         // Not answered yet: `subscriptionQuality` must not be sent (protocol section 3.2). The
         // offer states the value, and what changed meanwhile is sent once the answer is in.
-        if (!slot.established || mid == null || pub.kind != TrackKind.VIDEO || pub.quality == slot.sentQuality) return
+        val quality = wantedQuality(pub)
+        if (!slot.established || mid == null || pub.kind != TrackKind.VIDEO || quality == slot.sentQuality) return
         if (_state.value != RoomState.CONNECTED) return
         val s = signal?.takeIf { it.isOpen } ?: return
-        slot.sentQuality = pub.quality
-        val id = s.send(JSONObject().put("type", "subscriptionQuality").put("mid", mid).put("quality", pub.quality.value))
+        slot.sentQuality = quality
+        val id = s.send(JSONObject().put("type", "subscriptionQuality").put("mid", mid).put("quality", quality.value))
         qualityIds.add(id)
         if (qualityIds.size > 32) qualityIds.remove(qualityIds.first())
     }
@@ -1032,7 +1190,7 @@ class Room private constructor(
             "invalid_request" -> "the request was not valid"
             else -> code
         }
-        return err(publicCode(code), "$what was refused: $why", limit = limit)
+        return PurpleumeException(publicCode(code), "$what was refused: $why", limit = limit, serverCode = code.ifEmpty { null })
     }
 
     /**
@@ -1088,6 +1246,10 @@ class Room private constructor(
         slot.established = true
         // Media is mapped by mid only: the receiver of the transceiver we bound to this track.
         val track = Track(pub.sid, pub.kind, pub.source, slot.transceiver.receiverTrack, deps.binder)
+        if (pub.kind == TrackKind.VIDEO) {
+            // Views are attached on the main thread; adaptive stream lives on the room's.
+            track.viewListener = { t, view, attached -> scope.launch { adaptiveView(t, view, attached) } }
+        }
         pub.track = track
         applyCover(pub)
         emit(RoomEvent.TrackSubscribed(slot.participant, pub, track))
@@ -1101,6 +1263,10 @@ class Room private constructor(
         val perms = localParticipant.permissions
         if (!perms.canPublish || source !in perms.sources) {
             throw err(PurpleumeErrorCode.FORBIDDEN, "the token does not allow publishing the ${source.value}")
+        }
+        // An audio room forwards no video: fail before the camera or the screen is captured.
+        if (kind == TrackKind.VIDEO && limits.maxResolution == "audio") {
+            throw err(PurpleumeErrorCode.FORBIDDEN, "this room is audio only (maxResolution \"audio\"): video cannot be published")
         }
         if (pubSlots.any { it.source == source && it.kind == kind }) {
             throw err(PurpleumeErrorCode.INVALID_REQUEST, "a ${source.value} ${kind.value} track is already published")
@@ -1129,8 +1295,12 @@ class Room private constructor(
         val media = deps.capture.screen(permissionResult, options)
         val w = if (media.width > 0) media.width else 1920
         val h = if (media.height > 0) media.height else 1080
-        // A screen share is always a single encoding: the server refuses a simulcast one.
-        publishOwned(media, TrackSource.SCREEN, sendEncodings(false, w, h, capBitrate(options.maxBitrate, screenBitrate(w, h), maxScreenBitrate)), null)
+        // A screen share is always a single encoding: the server refuses a simulcast one. One
+        // larger than the room forwards is scaled down by the encoder (O3 KU7); the default
+        // bitrate follows what is sent.
+        val (sw, sh) = screenShareSize(w, h, limits.maxResolution) ?: (w to h)
+        val total = capBitrate(options.maxBitrate, screenBitrate(sw, sh), maxScreenBitrate)
+        publishOwned(media, TrackSource.SCREEN, screenEncodings(w, h, total, limits.maxResolution), null)
     }
 
     override suspend fun publishTrack(track: Any, kind: TrackKind, options: PublishTrackOptions): LocalTrackPublication = onRoom {
@@ -1147,7 +1317,12 @@ class Room private constructor(
             listOf(SendEncoding(null, 1.0, null))
         } else {
             val limit = if (source == TrackSource.CAMERA) maxCameraBitrate else maxScreenBitrate
-            sendEncodings(source == TrackSource.CAMERA && options.simulcast, media.width, media.height, capBitrate(options.maxBitrate, null, limit))
+            val total = capBitrate(options.maxBitrate, null, limit)
+            if (source == TrackSource.SCREEN) {
+                screenEncodings(media.width, media.height, total, limits.maxResolution)
+            } else {
+                sendEncodings(source == TrackSource.CAMERA && options.simulcast, media.width, media.height, total)
+            }
         }
         // A size that cannot be read stays unknown (0): three layers, announced without sizes.
         startPublish(media, source, false, encodings, intendedLayers(encodings, media.width, media.height))
@@ -1188,16 +1363,36 @@ class Room private constructor(
         if (owned) {
             // Capture ended by itself: the user stopped sharing from the system UI.
             media.onEnded = { scope.launch { runCatching { removeSlots(listOf(slot)) } } }
-            if (inBackground && source == TrackSource.CAMERA && !deps.keepsAliveInBackground()) (media as? CameraControl)?.pause()
+            if (inBackground && source == TrackSource.CAMERA && !deps.keepsAliveInBackground()) pauseForBackground(slot)
         }
         negotiator.request()
         val deferred = slot.deferred
-        return withTimeoutOrNull(OPERATION_TIMEOUT_MS) { deferred.await() } ?: run {
+        val published = try {
+            withTimeoutOrNull(OPERATION_TIMEOUT_MS) { deferred.await() }
+        } catch (c: CancellationException) {
+            // The caller went away (its scope was cancelled, e.g. on rotation). Nobody is left to
+            // receive the publication: give the slot back instead of leaving it to block the next
+            // publish, or to announce a track whose capture has been released.
+            withContext(NonCancellable) { abandonSlot(slot) }
+            throw c
+        }
+        return published ?: run {
             if (slot.publication == null && slot in pubSlots) {
                 dropSlot(slot, err(PurpleumeErrorCode.TIMEOUT, "publish timed out"))
                 negotiator.request()
             }
             throw err(PurpleumeErrorCode.TIMEOUT, "publish timed out after $OPERATION_TIMEOUT_MS ms")
+        }
+    }
+
+    /** The caller of a publish gave up: undo the slot, whether or not it was established meanwhile. */
+    private suspend fun abandonSlot(slot: PubSlot) {
+        if (slot !in pubSlots) return
+        if (slot.publication == null) {
+            dropSlot(slot, err(PurpleumeErrorCode.INTERNAL, "publish cancelled"))
+            negotiator.request()
+        } else {
+            runCatching { removeSlots(listOf(slot)) }
         }
     }
 
@@ -1244,19 +1439,38 @@ class Room private constructor(
     override suspend fun setMuted(publication: LocalTrackPublication?, source: TrackSource?, muted: Boolean) = onRoom {
         if (_state.value != RoomState.CONNECTED) throw notConnected()
         for (slot in matching(publication, source)) {
-            if (slot.muted == muted) continue
-            slot.muted = muted
-            // Stop sending as well: the track stays published, but no media leaves.
-            slot.media.enabled = !muted
-            val pub = slot.publication ?: continue // Sent once the publication is established.
-            pub.muted = muted
-            val id = signal?.send(JSONObject().put("type", "mute").put("trackSid", pub.sid).put("muted", muted))
-            if (id != null) {
-                pendingMutes[id] = slot to !muted
-                // `mute` has no success reply; forget old entries instead of waiting forever.
-                if (pendingMutes.size > 32) pendingMutes.remove(pendingMutes.keys.first())
-            }
-            emit(RoomEvent.TrackMuted(localParticipant, pub, muted))
+            // What the application asks for wins over the SDK's own background mute.
+            slot.backgroundMuted = false
+            applyMute(slot, muted)
+        }
+    }
+
+    /** Mute or unmute one of our tracks, tell the server and the application. */
+    private fun applyMute(slot: PubSlot, muted: Boolean) {
+        if (slot.muted == muted) return
+        slot.muted = muted
+        // Stop sending as well: the track stays published, but no media leaves.
+        slot.media.enabled = !muted
+        val pub = slot.publication ?: return // Sent once the publication is established.
+        pub.muted = muted
+        val id = signal?.send(JSONObject().put("type", "mute").put("trackSid", pub.sid).put("muted", muted))
+        if (id != null) {
+            pendingMutes[id] = slot to !muted
+            // `mute` has no success reply; forget old entries instead of waiting forever.
+            if (pendingMutes.size > 32) pendingMutes.remove(pendingMutes.keys.first())
+        }
+        emit(RoomEvent.TrackMuted(localParticipant, pub, muted))
+    }
+
+    /**
+     * The camera stops capturing in the background. Mute it too, as iOS does, so that others see
+     * a muted camera rather than a frozen picture.
+     */
+    private fun pauseForBackground(slot: PubSlot) {
+        runCatching { (slot.media as? CameraControl)?.pause() }
+        if (!slot.muted) {
+            slot.backgroundMuted = true
+            applyMute(slot, true)
         }
     }
 
@@ -1311,6 +1525,97 @@ class Room private constructor(
         if (_state.value == RoomState.CONNECTED && before != orderedSubs()) negotiator.request()
     }
 
+    // --- adaptive stream -----------------------------------------------------
+
+    private var adaptive: AdaptiveRun? = null
+
+    private fun startAdaptive(run: AdaptiveRun) {
+        stopAdaptive()
+        if (_state.value == RoomState.DISCONNECTED) return
+        adaptive = run
+        // Views attached before are watched as well as the ones attached later.
+        for (slot in subSlots.values) {
+            val track = slot.publication.track ?: continue
+            if (track.kind != TrackKind.VIDEO) continue
+            for (view in track.attachedViews) watchView(run, slot.publication, view)
+        }
+    }
+
+    /** Turn adaptive stream off and undo what it asked for. */
+    private fun stopAdaptive() {
+        val run = adaptive ?: return
+        adaptive = null
+        run.flush?.cancel()
+        for (w in run.views.values) runCatching { w.stop() }
+        run.views.clear()
+        run.dirty.clear()
+        val before = orderedSubs()
+        for (p in remoteParticipants.values) {
+            for (pub in p.publications.values) {
+                if (pub.autoVisible == null && pub.autoQuality == null) continue
+                pub.autoVisible = null
+                pub.autoQuality = null
+                subSlots[pub.sid]?.takeIf { it.publication === pub }?.let { syncQuality(it) }
+            }
+        }
+        if (_state.value == RoomState.CONNECTED && before != orderedSubs()) negotiator.request()
+    }
+
+    /** A view of a remote video track was attached or detached. */
+    private fun adaptiveView(track: Track, view: Any, attached: Boolean) {
+        val run = adaptive ?: return
+        if (!attached) {
+            val w = run.views.remove(view) ?: return
+            runCatching { w.stop() }
+            touch(run, w.publication)
+            return
+        }
+        val pub = subSlots[track.sid]?.publication?.takeIf { it.track === track } ?: return
+        watchView(run, pub, view)
+    }
+
+    private fun watchView(run: AdaptiveRun, pub: RemoteTrackPublication, view: Any) {
+        if (run.views.containsKey(view)) return
+        val w = WatchedView(pub)
+        run.views[view] = w
+        w.stop = try {
+            deps.watcher.watch(view, run.settings.visibleRatio) { visible, height ->
+                scope.launch {
+                    if (adaptive !== run || run.views[view] !== w) return@launch
+                    w.sight = ViewSight(visible, height)
+                    touch(run, pub)
+                }
+            }
+        } catch (e: Throwable) {
+            log.warn("adaptive stream cannot watch a view", e)
+            run.views.remove(view)
+            return
+        }
+    }
+
+    /** Collect changes for [AdaptiveSettings.debounceMs], then apply them together. */
+    private fun touch(run: AdaptiveRun, pub: RemoteTrackPublication) {
+        if (adaptive !== run) return
+        run.dirty.add(pub)
+        if (run.flush != null) return
+        run.flush = scope.launch {
+            delay(run.settings.debounceMs)
+            run.flush = null
+            if (adaptive !== run) return@launch
+            val pubs = run.dirty.toList()
+            run.dirty.clear()
+            val before = orderedSubs()
+            for (p in pubs) {
+                val state = adaptiveState(run.views.values.filter { it.publication === p }.map { it.sight }, run.settings)
+                p.autoVisible = state?.visible
+                p.autoQuality = state?.quality
+                subSlots[p.sid]?.takeIf { it.publication === p }?.let { syncQuality(it) }
+            }
+            // The order of `offer.subscriptions` is the priority: only a changed order needs an offer.
+            if (_state.value == RoomState.CONNECTED && before != orderedSubs()) negotiator.request()
+        }
+    }
+
     private fun ownerOf(pub: RemoteTrackPublication): RemoteParticipant? =
         remoteParticipants.values.firstOrNull { it.publications[pub.sid] === pub }
 
@@ -1357,11 +1662,11 @@ class Room private constructor(
         for (t in wireTracks(w)) addPublication(p, t, autoSubscribe, null, null)
     }
 
-    private fun removeParticipant(p: RemoteParticipant, negotiate: Boolean) {
+    private fun removeParticipant(p: RemoteParticipant, negotiate: Boolean, reason: String? = null) {
         dropPublications(p, negotiate)
         if (remoteParticipants[p.identity] === p) remoteParticipants -= p.identity
         if (bySid[p.sid] === p) bySid.remove(p.sid)
-        emit(RoomEvent.ParticipantLeft(p))
+        emit(RoomEvent.ParticipantLeft(p, reason))
     }
 
     private fun dropPublications(p: RemoteParticipant, negotiate: Boolean) {
@@ -1565,7 +1870,11 @@ class Room private constructor(
                 if (w.opt("identity") !is String || wsid == localParticipant.sid || wsid in bySid) return
                 addParticipant(w)
             }
-            "participantLeft" -> (m.opt("participantSid") as? String)?.let { bySid[it] }?.let { removeParticipant(it, true) }
+            "participantLeft" -> {
+                val p = (m.opt("participantSid") as? String)?.let { bySid[it] } ?: return
+                // Any string is passed on: new reasons appear without a new SDK.
+                removeParticipant(p, true, (m.opt("reason") as? String)?.ifEmpty { null })
+            }
             "trackPublished" -> {
                 val p = (m.opt("participantSid") as? String)?.let { bySid[it] } ?: return
                 val t = m.optJSONObject("track")
@@ -1612,7 +1921,8 @@ class Room private constructor(
                 pub.failMode = null
                 pub.failReason = null
                 applyCover(pub)
-                emit(RoomEvent.Moderation(p, pub, state, ModerationCategory.of(m.opt("category")), action))
+                val incidentId = (m.opt("incidentId") as? String)?.ifEmpty { null }
+                emit(RoomEvent.Moderation(p, pub, state, ModerationCategory.of(m.opt("category")), action, incidentId))
             }
             "moderationStatus" -> {
                 val available = m.opt("available") != false
@@ -1735,22 +2045,28 @@ class Room private constructor(
 
     private fun closeError(reason: DisconnectReason, info: CloseInfo): PurpleumeException? {
         info.fatalError?.let { return fromWireError(it) }
+        // The advisory `kicked` that preceded the close: its message and reason are kept, whatever the close code.
+        val text = info.kickedMessage
+        val why = info.kickedReason
         return when (reason) {
-            DisconnectReason.KICKED, DisconnectReason.ROOM_CLOSED, DisconnectReason.REPLACED,
-            DisconnectReason.SERVER_RESTART, DisconnectReason.IDLE_TIMEOUT,
-            -> null
-            DisconnectReason.UNAUTHORIZED -> err(PurpleumeErrorCode.UNAUTHORIZED, "the connection token was rejected", retryable = false)
-            DisconnectReason.FORBIDDEN -> err(PurpleumeErrorCode.FORBIDDEN, info.kickedMessage ?: "the server refused this participant")
-            DisconnectReason.RATE_LIMITED -> err(PurpleumeErrorCode.RATE_LIMITED, "the client was rate limited")
-            DisconnectReason.REGION_AT_CAPACITY -> err(PurpleumeErrorCode.REGION_AT_CAPACITY, "the region is at capacity")
+            // Removed by the REST API or by moderation: `reason` says which (kicked, banned, moderation).
+            DisconnectReason.KICKED -> err(PurpleumeErrorCode.FORBIDDEN, text ?: "the participant was removed from the room", reason = why)
+            DisconnectReason.ROOM_CLOSED, DisconnectReason.REPLACED ->
+                if (text == null && why == null) null else err(PurpleumeErrorCode.NOT_CONNECTED, text ?: "the session was ended by the server", retryable = false, reason = why)
+            DisconnectReason.SERVER_RESTART, DisconnectReason.IDLE_TIMEOUT -> null
+            DisconnectReason.UNAUTHORIZED -> err(PurpleumeErrorCode.UNAUTHORIZED, text ?: "the connection token was rejected", retryable = false, reason = why)
+            DisconnectReason.FORBIDDEN -> err(PurpleumeErrorCode.FORBIDDEN, text ?: "the server refused this participant", reason = why)
+            DisconnectReason.RATE_LIMITED -> err(PurpleumeErrorCode.RATE_LIMITED, text ?: "the client was rate limited", reason = why)
+            DisconnectReason.REGION_AT_CAPACITY -> err(PurpleumeErrorCode.REGION_AT_CAPACITY, text ?: "the region is at capacity", reason = why)
             DisconnectReason.PROTOCOL_ERROR ->
-                err(PurpleumeErrorCode.INVALID_REQUEST, "the server rejected a message from this SDK; it may be outdated", retryable = false)
-            else -> err(PurpleumeErrorCode.CONNECTION_FAILED, "the connection was lost (close code ${info.code})")
+                err(PurpleumeErrorCode.INVALID_REQUEST, text ?: "the server rejected a message from this SDK; it may be outdated", retryable = false, reason = why)
+            else -> err(PurpleumeErrorCode.CONNECTION_FAILED, text ?: "the connection was lost (close code ${info.code})", reason = why)
         }
     }
 
     private fun enterReconnecting(action: CloseAction, retryAfterMs: Long?, immediate: Boolean) {
         _state.value = RoomState.RECONNECTING
+        onMessages { pause() }
         stopMonitor()
         restartJob?.cancel()
         restartJob = null
@@ -1793,7 +2109,7 @@ class Room private constructor(
         var attempt = 0
         while (true) {
             attempt++
-            if (attempt > policy.maxAttempts) {
+            if (reconnectExhausted(policy, attempt, deps.now() - droppedAt, resumeWindowMs)) {
                 finalize(
                     DisconnectReason.RECONNECT_FAILED,
                     lastError ?: err(PurpleumeErrorCode.CONNECTION_FAILED, "the connection could not be re-established"),
@@ -1819,7 +2135,9 @@ class Room private constructor(
             if (getToken != null && (rejected || isExpired(claims, deps.now()) || (fresh && !fetchedForRestart))) {
                 if (rejected) tokenRetried = true
                 try {
-                    val next = getToken.invoke()
+                    // An application that never answers must not keep the room in RECONNECTING.
+                    val next = withTimeoutOrNull(TOKEN_TIMEOUT_MS) { getToken.invoke() }
+                        ?: throw err(PurpleumeErrorCode.TIMEOUT, "getToken did not return within $TOKEN_TIMEOUT_MS ms")
                     if (isStale()) return
                     val nextClaims = decodeToken(next)
                     // The node in use accepts any token of its region; only another region moves the room.
@@ -1862,7 +2180,7 @@ class Room private constructor(
             try {
                 val (s, joined) = openAndJoin(token, resume)
                 if (isStale()) {
-                    s.close()
+                    s.leave()
                     return
                 }
                 adopt(s, joined, resume != null, false)
@@ -1908,6 +2226,8 @@ class Room private constructor(
     private fun finalize(reason: DisconnectReason, error: PurpleumeException?) {
         if (_state.value == RoomState.DISCONNECTED) return
         _state.value = RoomState.DISCONNECTED
+        onMessages { stop() }
+        stopAdaptive()
         loopId++
         stopMonitor()
         // Not cancelled when it is the job running this very code (a drain rejoin that gave up).
@@ -1922,7 +2242,8 @@ class Room private constructor(
         val s = signal
         signal = null
         s?.close()
-        connecting?.close()
+        // A rejoin in flight: the session it opens or resumes is not wanted any more.
+        connecting?.leave()
 
         for (slot in pubSlots) {
             releaseMedia(slot)
@@ -1954,6 +2275,7 @@ class Room private constructor(
         scope.launch {
             if (_state.value != RoomState.CONNECTED || pc == null) return@launch
             log.info("network changed, restarting ICE")
+            onMessages { probe() }
             negotiator.request(iceRestart = true)
         }
     }
@@ -1963,14 +2285,23 @@ class Room private constructor(
         scope.launch {
             inBackground = true
             if (deps.keepsAliveInBackground()) return@launch
-            for (slot in pubSlots) if (slot.source == TrackSource.CAMERA && slot.owned) runCatching { (slot.media as? CameraControl)?.pause() }
+            for (slot in pubSlots) if (slot.source == TrackSource.CAMERA && slot.owned) pauseForBackground(slot)
         }
     }
 
     internal fun onAppForeground() {
         scope.launch {
             inBackground = false
-            for (slot in pubSlots) if (slot.source == TrackSource.CAMERA && slot.owned) runCatching { (slot.media as? CameraControl)?.resume() }
+            onMessages { probe() }
+            for (slot in pubSlots) {
+                if (slot.source != TrackSource.CAMERA || !slot.owned) continue
+                runCatching { (slot.media as? CameraControl)?.resume() }
+                // Lift only our own background mute: a mute by the server is the server's to lift.
+                if (slot.backgroundMuted) {
+                    slot.backgroundMuted = false
+                    if (!slot.serverMuted) applyMute(slot, false)
+                }
+            }
             // Media may have died while the process was frozen; do not wait for the ICE timers.
             val peer = pc
             if (_state.value == RoomState.CONNECTED && peer != null && (peer.iceState == IceState.DISCONNECTED || peer.iceState == IceState.FAILED)) {

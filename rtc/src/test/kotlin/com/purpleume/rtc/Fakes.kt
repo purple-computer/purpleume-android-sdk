@@ -18,6 +18,7 @@ import com.purpleume.rtc.internal.SignalSocket
 import com.purpleume.rtc.internal.SocketFactory
 import com.purpleume.rtc.internal.SocketListener
 import com.purpleume.rtc.internal.ViewBinder
+import com.purpleume.rtc.internal.ViewWatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +37,7 @@ internal fun makeToken(region: String? = "sjc", room: String = "standup", exp: L
     if (region != null) payload.put("region", region)
     if (exp != null) payload.put("exp", exp)
     for ((k, v) in extra) payload.put(k, v)
-    return b64("""{"alg":"HS256","typ":"JWT"}""") + "." + b64(payload.toString()) + ".c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+    return b64("""{"alg":"EdDSA","typ":"JWT"}""") + "." + b64(payload.toString()) + ".c2lnbmF0dXJlLXNpZ25hdHVyZQ"
 }
 
 internal const val FAKE_SDP_SECRET = "a=ice-pwd:SuperSecretIcePassword"
@@ -113,8 +114,17 @@ internal class FakeNet : SocketFactory {
     var grants: JSONObject = JSONObject().put("publish", true).put("subscribe", true).put("sources", JSONArray(listOf("camera", "microphone", "screen")))
     var moderation: JSONObject = JSONObject().put("enabled", true).put("available", true).put("failMode", "open")
     var maxCameraBitrate = 1_500_000
+
+    /** `joined.limits.maxResolution`; `null`: a server that predates the member. */
+    var maxResolution: String? = null
     var pingIntervalMs = 10_000
     var resumeWindowMs = 60_000
+
+    /**
+     * Runs right after `joined` is pushed, before the room's thread runs: frames pushed here
+     * are queued ahead of the room picking up `joined` (the real socket's reader can do that).
+     */
+    var afterJoined: ((FakeSocket) -> Unit)? = null
 
     /** Reply to `join` with this instead of `joined` (then close with the code). */
     var joinError: Pair<JSONObject, Int>? = null
@@ -130,6 +140,12 @@ internal class FakeNet : SocketFactory {
 
     /** `participant.tracks` of a resumed `joined`. `null`: a server that predates the member. */
     var ownTracks: JSONArray? = null
+
+    /** `joined.data`; `null`: the server offers no messages. */
+    var data: JSONObject? = null
+
+    /** Reply to `hello` on /data; `null`: none. */
+    var dataReady: JSONObject? = JSONObject().put("type", "ready").put("canSend", true).put("pingIntervalMs", 25_000)
 
     /** Reply to the next `offer` with this error instead of an answer. */
     var offerError: JSONObject? = null
@@ -177,11 +193,13 @@ internal class FakeNet : SocketFactory {
             .put(
                 "limits",
                 JSONObject().put("maxPublishTracks", 4).put("maxSubscribeTracks", 50).put("maxParticipants", 50)
-                    .put("maxCameraBitrate", maxCameraBitrate).put("maxScreenBitrate", 2_500_000).put("maxMessageBytes", 65536),
+                    .put("maxCameraBitrate", maxCameraBitrate).put("maxScreenBitrate", if (maxCameraBitrate == 0) 0 else 2_500_000)
+                    .put("maxMessageBytes", 65536).apply { maxResolution?.let { put("maxResolution", it) } },
             )
             .put("resumeToken", "rt_resume_token_${++resumeTokens}")
             .put("resumeWindowMs", resumeWindowMs).put("pingIntervalMs", pingIntervalMs)
             .put("moderation", moderation)
+            .apply { data?.let { put("data", it) } }
     }
 
     fun answerMessage(socket: FakeSocket, offer: JSONObject): JSONObject {
@@ -224,7 +242,10 @@ internal class FakeNet : SocketFactory {
                         socket.serverClose(error.second)
                     }
                     close != null -> socket.serverClose(close)
-                    else -> socket.push(joinedMessage(socket, m))
+                    else -> {
+                        socket.push(joinedMessage(socket, m))
+                        afterJoined?.invoke(socket)
+                    }
                 }
             }
             "offer" -> {
@@ -238,6 +259,7 @@ internal class FakeNet : SocketFactory {
                     else -> socket.push(answerMessage(socket, m))
                 }
             }
+            "hello" -> dataReady?.let { socket.push(it) }
             "ping" -> if (answerPings) socket.push(JSONObject().put("type", "pong").put("ts", m.opt("ts")).put("serverTime", 1))
         }
     }
@@ -376,7 +398,14 @@ internal class FakePeer(val iceServers: List<IceServer>, val events: RtcPeerEven
 internal class FakePeers : RtcPeerFactory {
     val peers = ArrayList<FakePeer>()
     val last: FakePeer get() = peers.last()
-    override fun create(iceServers: List<IceServer>, events: RtcPeerEvents): RtcPeer = FakePeer(iceServers, events).also { peers.add(it) }
+
+    /** Runs while the room sets itself up from `joined`. */
+    var onCreate: () -> Unit = {}
+
+    override fun create(iceServers: List<IceServer>, events: RtcPeerEvents): RtcPeer {
+        onCreate()
+        return FakePeer(iceServers, events).also { peers.add(it) }
+    }
 }
 
 internal class FakeBinder : ViewBinder {
@@ -401,6 +430,28 @@ internal class FakeBinder : ViewBinder {
     }
 }
 
+/** Adaptive stream's watcher: records what is watched and reports when a test says so. */
+internal class FakeWatcher : ViewWatcher {
+    private val callbacks = LinkedHashMap<Any, (Boolean, Int?) -> Unit>()
+
+    /** Views watched right now, in the order they started. */
+    val watched: List<Any> get() = callbacks.keys.toList()
+
+    /** `visibleRatio` of every watch, in order. */
+    val ratios = ArrayList<Double>()
+
+    override fun watch(view: Any, visibleRatio: Double, onChange: (visible: Boolean, heightPx: Int?) -> Unit): () -> Unit {
+        callbacks[view] = onChange
+        ratios.add(visibleRatio)
+        return { if (callbacks[view] === onChange) callbacks.remove(view) }
+    }
+
+    /** What the platform would report for [view]. */
+    fun report(view: Any, visible: Boolean, heightPx: Int?) {
+        callbacks.getValue(view)(visible, heightPx)
+    }
+}
+
 /** Everything a room test needs, on the virtual clock of [scope]. */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class Harness(val scope: TestScope) {
@@ -408,6 +459,7 @@ internal class Harness(val scope: TestScope) {
     val peers = FakePeers()
     val capture = FakeCapture()
     val binder = FakeBinder()
+    val watcher = FakeWatcher()
     val logs = ArrayList<String>()
     val events = ArrayList<RoomEvent>()
     var random = 0.5
@@ -427,6 +479,7 @@ internal class Harness(val scope: TestScope) {
         platform = "android/test",
         keepsAliveInBackground = { foregroundService },
         onFinalized = { finalized++ },
+        watcher = watcher,
     )
 
     suspend fun connect(token: String = makeToken(), options: ConnectOptions = ConnectOptions(logLevel = LogLevel.DEBUG)): Room {
