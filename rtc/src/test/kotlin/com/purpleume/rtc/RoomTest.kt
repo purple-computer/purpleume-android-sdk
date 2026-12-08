@@ -891,22 +891,32 @@ class RoomTest {
     }
 
     @Test
-    fun `follows a server mute and reverts an unmute the server refuses`() = roomTest {
+    fun `follows a server mute and refuses an unmute at once, before any media leaves`() = roomTest {
         val room = connect()
         val mic = room.localParticipant.publishMicrophone()
         ws.push(msg("trackMuted").put("participantSid", "pa_local_1").put("trackSid", mic.sid).put("muted", true).put("by", "server"))
         settle()
         assertTrue(mic.muted)
+        assertTrue(mic.mutedByServer)
+        assertFalse(mic.mutedByPublisher)
         assertFalse(capture.captured[0].enabled)
 
-        room.localParticipant.setMuted(mic, false)
-        assertFalse(mic.muted)
-        val id = ws.sentOf("mute").single().getInt("id")
-        ws.push(msg("error").put("replyTo", id).put("code", "forbidden").put("message", "track was muted by the server").put("fatal", false))
-        settle()
+        val refused = failure { room.localParticipant.setMuted(mic, false) }
+        assertEquals(PurpleumeErrorCode.FORBIDDEN, refused.code)
+        assertFalse(refused.retryable)
+        assertEquals(PurpleumeErrorCode.FORBIDDEN, failure { room.localParticipant.setMuted(TrackSource.MICROPHONE, false) }.code)
         assertTrue(mic.muted)
         assertFalse(capture.captured[0].enabled)
-        assertEquals(listOf(true, false, true), eventsOf<RoomEvent.TrackMuted>().map { it.muted })
+        assertTrue(ws.sentOf("mute").isEmpty())
+        assertEquals(RoomState.CONNECTED, room.state.value)
+
+        // Lifted, and the user had not muted: the microphone sends again.
+        ws.push(msg("trackMuted").put("participantSid", "pa_local_1").put("trackSid", mic.sid).put("muted", false).put("by", "server"))
+        settle()
+        assertFalse(mic.muted)
+        assertFalse(mic.mutedByServer)
+        assertTrue(capture.captured[0].enabled)
+        assertEquals(listOf(true, false), eventsOf<RoomEvent.TrackMuted>().map { it.muted })
     }
 
     @Test
@@ -1362,7 +1372,7 @@ class RoomTest {
 
     @Test
     fun `messages that arrive right behind joined are kept and handled in order, on connect and on reconnect`() = roomTest {
-        // The reader queues the next frames before the room has picked up `joined` (O3 MB1).
+        // The reader queues the next frames before the room has picked up `joined`.
         net.afterJoined = { s ->
             s.push(msg("participantJoined").put("participant", wireParticipant("pa_cy", "user-9")))
             s.push(msg("participantLeft").put("participantSid", "pa_cy").put("reason", "left"))

@@ -122,7 +122,8 @@ private fun parseEdges(raw: JSONArray?): List<EdgeInfo> {
         // The server lists available edges only; anything else it may add later is not usable.
         val status = e.opt("status")
         if (status != null && status != JSONObject.NULL && status != "available") return@mapNotNull null
-        EdgeInfo(id, e.opt("name") as? String ?: id, rtcUrl, pingUrl)
+        // Older servers list no location: the edge is then a location of its own.
+        EdgeInfo(id, e.opt("name") as? String ?: id, rtcUrl, pingUrl, (e.opt("pop") as? String)?.ifEmpty { null })
     }
 }
 

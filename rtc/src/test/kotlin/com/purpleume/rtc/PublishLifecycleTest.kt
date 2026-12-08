@@ -9,7 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** O3 review: cancelled publishes, the background camera, dropped events, a getToken that never returns. */
+/** Cancelled publishes, the background camera, dropped events, a getToken that never returns. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PublishLifecycleTest {
 

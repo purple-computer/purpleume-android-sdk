@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * O3 KU7: the server (internal/sfu/roomclass.go, screenPixels times classSlack 1.5) does not
+ * The server (internal/sfu/roomclass.go, screenPixels times classSlack 1.5) does not
  * forward a screen share larger than the room's class allows for screens, so the SDK sends it
  * scaled down. These values must stay the same as the server's.
  */

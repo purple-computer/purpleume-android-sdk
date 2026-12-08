@@ -180,6 +180,7 @@ public final class com/purpleume/rtc/EdgeInfo {
 	public final fun getId ()Ljava/lang/String;
 	public final fun getName ()Ljava/lang/String;
 	public final fun getPingUrl ()Ljava/lang/String;
+	public final fun getPop ()Ljava/lang/String;
 	public final fun getRtcUrl ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
@@ -216,6 +217,8 @@ public final class com/purpleume/rtc/LocalParticipant : com/purpleume/rtc/Partic
 }
 
 public final class com/purpleume/rtc/LocalTrackPublication : com/purpleume/rtc/TrackPublication {
+	public final fun getMutedByPublisher ()Z
+	public final fun getMutedByServer ()Z
 	public fun getTrack ()Lcom/purpleume/rtc/Track;
 }
 
@@ -330,9 +333,20 @@ public final class com/purpleume/rtc/ModerationOptions$Builder {
 	public final fun build ()Lcom/purpleume/rtc/ModerationOptions;
 }
 
+public final class com/purpleume/rtc/ModerationPause {
+	public fun <init> (Ljava/lang/String;Ljava/lang/Long;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getResumesAt ()Ljava/lang/Long;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class com/purpleume/rtc/ModerationState : java/lang/Enum {
 	public static final field CLEAR Lcom/purpleume/rtc/ModerationState;
 	public static final field FLAGGED Lcom/purpleume/rtc/ModerationState;
+	public static final field PAUSED Lcom/purpleume/rtc/ModerationState;
+	public static final field RESUMED Lcom/purpleume/rtc/ModerationState;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getValue ()Ljava/lang/String;
 	public static fun valueOf (Ljava/lang/String;)Lcom/purpleume/rtc/ModerationState;
@@ -586,6 +600,8 @@ public final class com/purpleume/rtc/RoomEvent$Moderation : com/purpleume/rtc/Ro
 	public final fun getIncidentId ()Ljava/lang/String;
 	public final fun getParticipant ()Lcom/purpleume/rtc/Participant;
 	public final fun getPublication ()Lcom/purpleume/rtc/TrackPublication;
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getResumesAt ()Ljava/lang/Long;
 	public final fun getState ()Lcom/purpleume/rtc/ModerationState;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
@@ -874,6 +890,7 @@ public final class com/purpleume/rtc/TrackModerationState : java/lang/Enum {
 	public static final field Companion Lcom/purpleume/rtc/TrackModerationState$Companion;
 	public static final field FLAGGED Lcom/purpleume/rtc/TrackModerationState;
 	public static final field OFF Lcom/purpleume/rtc/TrackModerationState;
+	public static final field PAUSED Lcom/purpleume/rtc/TrackModerationState;
 	public static final field UNAVAILABLE Lcom/purpleume/rtc/TrackModerationState;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getValue ()Ljava/lang/String;
@@ -888,6 +905,7 @@ public abstract class com/purpleume/rtc/TrackPublication {
 	public final fun getKind ()Lcom/purpleume/rtc/TrackKind;
 	public final fun getLayers ()Ljava/util/List;
 	public final fun getModeration ()Lcom/purpleume/rtc/TrackModerationState;
+	public final fun getModerationPause ()Lcom/purpleume/rtc/ModerationPause;
 	public final fun getMuted ()Z
 	public final fun getSid ()Ljava/lang/String;
 	public final fun getSource ()Lcom/purpleume/rtc/TrackSource;

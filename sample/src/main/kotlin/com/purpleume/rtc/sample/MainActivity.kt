@@ -110,6 +110,8 @@ class MainActivity : Activity() {
         // fitsSystemWindows: Android 15+ draws edge to edge, and the fields must not sit under the status bar.
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(root) })
         // For tests: adb shell am start -n com.purpleume.rtc.sample/.MainActivity --es token ... --es url ... --ez debug true
+        // The extras only fill in the fields: nothing joins until the user taps Join, and plain
+        // ws:// / http:// reach only a local server (res/xml/network_security_config.xml).
         intent.getStringExtra("token")?.let { tokenField.setText(it) }
         intent.getStringExtra("url")?.let { urlField.setText(it) }
 
@@ -213,7 +215,7 @@ class MainActivity : Activity() {
             is RoomEvent.Moderation -> {
                 refreshLabels()
                 if (event.participant.isLocal && event.state == ModerationState.FLAGGED) {
-                    status.text = "Your video was flagged (${event.category.value}, ${event.action.value})"
+                    status.text = "Your video was flagged (${event.category?.value}, ${event.action?.value})"
                 }
             }
             is RoomEvent.ModerationStatus -> {
@@ -284,6 +286,7 @@ class MainActivity : Activity() {
                 if (pub.paused) notes.add("paused (poor connection)")
                 if (pub.moderation == TrackModerationState.FLAGGED) notes.add("FLAGGED")
                 if (pub.moderation == TrackModerationState.UNAVAILABLE) notes.add("not moderated")
+                if (pub.moderation == TrackModerationState.PAUSED) notes.add("moderation paused")
                 tile.label.text = notes.joinToString(" - ")
                 tile.label.visibility = View.VISIBLE
             }

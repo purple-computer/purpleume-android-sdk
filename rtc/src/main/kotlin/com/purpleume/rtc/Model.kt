@@ -164,6 +164,14 @@ abstract class TrackPublication internal constructor(
         internal set
 
     /**
+     * Why the track's moderation is paused, and until when. Set exactly while [moderation] is
+     * `PAUSED`, `null` otherwise.
+     */
+    @Volatile
+    var moderationPause: ModerationPause? = null
+        internal set
+
+    /**
      * The simulcast layers of a video track, lowest resolution first. `null` for audio and for
      * video sent as a single encoding.
      */
@@ -195,7 +203,26 @@ class LocalTrackPublication internal constructor(
     kind: TrackKind,
     source: TrackSource,
     override val track: Track,
-) : TrackPublication(sid, kind, source)
+) : TrackPublication(sid, kind, source) {
+    /**
+     * True while the server has muted the track (the REST API, for example a host muting a
+     * participant). Only the server can lift it: `setMuted(..., false)` throws `FORBIDDEN`
+     * meanwhile. [muted] is true as well.
+     */
+    @Volatile
+    var mutedByServer: Boolean = false
+        internal set
+
+    /**
+     * True while you have muted the track yourself (`setMuted`, or the SDK's camera mute while the
+     * app is in the background). Kept apart from [mutedByServer]: you can mute a track the server
+     * has muted, and it stays muted when the server lifts its mute. [muted] is
+     * `mutedByPublisher || mutedByServer`.
+     */
+    @Volatile
+    var mutedByPublisher: Boolean = false
+        internal set
+}
 
 internal interface SubscriptionHost {
     suspend fun subscribe(publication: RemoteTrackPublication): Track
@@ -415,10 +442,15 @@ class LocalParticipant internal constructor(
     /** Stop publishing every publication with the given source. */
     suspend fun unpublish(source: TrackSource) = host.unpublish(null, source)
 
-    /** Mute or unmute one publication. A muted track stays published but sends no media. */
+    /**
+     * Mute or unmute one publication. A muted track stays published but sends no media. Unmuting
+     * a track the server has muted ([LocalTrackPublication.mutedByServer]) throws `FORBIDDEN`
+     * and changes nothing; muting it is allowed, and your mute then stays when the server lifts
+     * its own.
+     */
     suspend fun setMuted(publication: LocalTrackPublication, muted: Boolean) = host.setMuted(publication, null, muted)
 
-    /** Mute or unmute every publication with the given source. */
+    /** Mute or unmute every publication with the given source. The same rules as for one publication apply. */
     suspend fun setMuted(source: TrackSource, muted: Boolean) = host.setMuted(null, source, muted)
 
     /**
@@ -494,7 +526,11 @@ sealed class RoomEvent {
         override fun toString(): String = "TrackUnsubscribed(participant=$participant, publication=$publication, track=$track)"
     }
 
-    /** A publication was muted or unmuted. */
+    /**
+     * A publication was muted or unmuted. For your own publications it also fires when who holds
+     * the mute changes ([LocalTrackPublication.mutedByServer],
+     * [LocalTrackPublication.mutedByPublisher]) while [muted] stays the same.
+     */
     class TrackMuted internal constructor(val participant: Participant, val publication: TrackPublication, val muted: Boolean) : RoomEvent() {
         private fun fields(): List<Any?> = listOf(participant, publication, muted)
         override fun equals(other: Any?): Boolean = other is TrackMuted && other.fields() == fields()
@@ -502,23 +538,36 @@ sealed class RoomEvent {
         override fun toString(): String = "TrackMuted(participant=$participant, publication=$publication, muted=$muted)"
     }
 
-    /** A video track was flagged or cleared. The participant may be you. */
+    /**
+     * A video track was flagged or cleared, or the account's moderation was paused or resumed
+     * for it. The participant may be you.
+     */
     class Moderation internal constructor(
         val participant: Participant,
         val publication: TrackPublication,
         val state: ModerationState,
-        val category: ModerationCategory,
-        val action: ModerationAction,
+        /** Category that triggered (or had triggered) the flag; `null` with `PAUSED` / `RESUMED`. */
+        val category: ModerationCategory?,
+        /** Action applied (`FLAGGED`) or lifted (`CLEAR`); `null` with `PAUSED` / `RESUMED`. */
+        val action: ModerationAction?,
         /**
          * Id of the moderation incident (`inc_...`), the same id as in the REST API and webhooks.
          * `null` when the server sent none. Since `0.1.0-beta.2`.
          */
         val incidentId: String? = null,
+        /** With `PAUSED`: why, as [ModerationPause.reason]. `null` otherwise. */
+        val reason: String? = null,
+        /**
+         * With `PAUSED`: when moderation resumes by itself, milliseconds since the Unix epoch.
+         * `null` when no date is known, and with the other states.
+         */
+        val resumesAt: Long? = null,
     ) : RoomEvent() {
-        private fun fields(): List<Any?> = listOf(participant, publication, state, category, action, incidentId)
+        private fun fields(): List<Any?> = listOf(participant, publication, state, category, action, incidentId, reason, resumesAt)
         override fun equals(other: Any?): Boolean = other is Moderation && other.fields() == fields()
         override fun hashCode(): Int = fields().hashCode()
-        override fun toString(): String = "Moderation(participant=$participant, publication=$publication, state=$state, category=$category, action=$action, incidentId=$incidentId)"
+        override fun toString(): String =
+            "Moderation(participant=$participant, publication=$publication, state=$state, category=$category, action=$action, incidentId=$incidentId, reason=$reason, resumesAt=$resumesAt)"
     }
 
     /**
@@ -547,7 +596,10 @@ sealed class RoomEvent {
     class TrackModerationStatus internal constructor(
         val participant: Participant,
         val publication: TrackPublication,
-        /** The track's new [TrackPublication.moderation]: `UNAVAILABLE`, `CLEAR` or `FLAGGED`. */
+        /**
+         * The track's new [TrackPublication.moderation]: `UNAVAILABLE`, `CLEAR`, `FLAGGED`, or
+         * `OFF` when the project's settings no longer moderate the track (its cover is lifted).
+         */
         val moderation: TrackModerationState,
         /**
          * With `UNAVAILABLE`: why the track is not analysed. `"project_concurrency"`,

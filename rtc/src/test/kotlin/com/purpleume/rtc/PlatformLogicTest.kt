@@ -12,7 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** O3 review MB12 (calls pending on a disposed PeerConnection), MB15 (foreground tracking), MB17 (one audio session). */
+/** Calls pending on a disposed PeerConnection, foreground tracking, one audio session. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlatformLogicTest {
 

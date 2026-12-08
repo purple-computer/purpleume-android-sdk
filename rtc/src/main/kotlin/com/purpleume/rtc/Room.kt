@@ -37,6 +37,7 @@ import com.purpleume.rtc.internal.lowerQuality
 import com.purpleume.rtc.internal.cameraBitrate
 import com.purpleume.rtc.internal.capBitrate
 import com.purpleume.rtc.internal.classifyClose
+import com.purpleume.rtc.internal.closeCodeForKicked
 import com.purpleume.rtc.internal.decodeToken
 import com.purpleume.rtc.internal.intendedLayers
 import com.purpleume.rtc.internal.isExpired
@@ -80,13 +81,47 @@ private const val QUALITY_INTERVAL_MS = 5_000L
 
 /** ICE often recovers from `disconnected` by itself; restart only when it does not. */
 private const val ICE_DISCONNECTED_GRACE_MS = 3_000L
-internal const val SDK_VERSION = "0.1.0-beta.2"
+internal const val SDK_VERSION = "0.1.0-beta.3"
 
-/** `trackModerationStatus` messages kept for tracks of our own whose sid the answer has not told us yet. */
+/** `trackModerationStatus` (and `moderation` paused) messages kept for tracks of our own whose sid the answer has not told us yet. */
 private const val MAX_EARLY_STATUS = 16
 
-/** What a `trackModerationStatus` said about one track. */
-private class TrackStatus(val moderation: TrackModerationState, val reason: String?, val failMode: ModerationFailMode)
+/** What a `trackModerationStatus`, or a `moderation` paused ([pause] set), said about one track. */
+private class TrackStatus(
+    val moderation: TrackModerationState,
+    val reason: String?,
+    val failMode: ModerationFailMode,
+    val pause: ModerationPause? = null,
+)
+
+private val RFC3339 = Regex("""(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})""")
+
+/**
+ * An RFC 3339 time (`2027-01-07T00:00:00Z`, with or without a fraction, `Z` or an offset) in
+ * milliseconds since the Unix epoch; `null` when absent or malformed (java.time needs Android 8).
+ */
+internal fun rfc3339Millis(raw: Any?): Long? {
+    val g = RFC3339.matchEntire(raw as? String ?: return null)?.groupValues ?: return null
+    val cal = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.ROOT).apply {
+        isLenient = false
+        clear()
+        // A leap second (`:60`) is taken as the last second of its minute.
+        set(g[1].toInt(), g[2].toInt() - 1, g[3].toInt(), g[4].toInt(), g[5].toInt(), minOf(g[6].toInt(), 59))
+        set(java.util.Calendar.MILLISECOND, g[7].take(3).padEnd(3, '0').toInt())
+    }
+    val base = runCatching { cal.timeInMillis }.getOrNull() ?: return null
+    val off = g[8]
+    if (off == "Z" || off == "z") return base
+    val minutes = off.substring(1, 3).toInt() * 60 + off.substring(4, 6).toInt()
+    return if (off[0] == '-') base + minutes * 60_000L else base - minutes * 60_000L
+}
+
+/**
+ * The pause in a `Track.moderationPause` object or a `moderation` paused message. Any reason is
+ * passed on (new ones appear without a new SDK); a missing one is `""`.
+ */
+private fun pauseOf(obj: JSONObject?): ModerationPause =
+    ModerationPause((obj?.opt("reason") as? String) ?: "", rfc3339Millis(obj?.opt("resumesAt")))
 
 /** Everything a room needs from the outside world. Tests pass fakes; [Room.connect] passes the real ones. */
 internal class RoomDeps(
@@ -107,9 +142,10 @@ internal class RoomDeps(
     val onFinalized: () -> Unit = {},
     /**
      * Where to connect in a region, best first, ending with the home ([ConnectOptions.edge]):
-     * `(region, homeUrl, apiUrl, exclude)`. `null`: always the home.
+     * `(region, homeUrl, apiUrl, exclude, room)`, room being the token's room or `""`. `null`:
+     * always the home.
      */
-    val chooseEndpoints: (suspend (region: String, homeUrl: String, apiUrl: String, exclude: List<String>) -> List<ConnectionInfo>)? = null,
+    val chooseEndpoints: (suspend (region: String, homeUrl: String, apiUrl: String, exclude: List<String>, room: String) -> List<ConnectionInfo>)? = null,
     /** Watches the views of remote video for adaptive stream. The default watches nothing. */
     val watcher: ViewWatcher = ViewWatcher { _, _, _ -> {} },
 )
@@ -141,10 +177,18 @@ private class PubSlot(
 ) {
     var deferred = CompletableDeferred<LocalTrackPublication>()
     var publication: LocalTrackPublication? = null
-    var muted = false
+
+    /**
+     * The user muted the track (`setMuted`, or the SDK's own background mute). Kept apart from
+     * the server's mute: a mute the server lifts leaves the user's own in force.
+     */
+    var userMuted = false
 
     /** The server muted the track (REST): only the server can unmute it. */
     var serverMuted = false
+
+    /** The track sid the server's mute was last stated for (see `onOwnTrackMuted`). */
+    var serverMutedSid: String? = null
 
     /** The SDK muted the camera when the app went to the background; it unmutes it on return. */
     var backgroundMuted = false
@@ -232,7 +276,12 @@ class Room private constructor(
             val endpoints = endpointsFor(claims, options, deps, null)
             val room = Room(token, claims, endpoints, options, deps)
             try {
-                withContext(deps.scope.coroutineContext.minusKey(Job)) { room.start() }
+                withContext(deps.scope.coroutineContext.minusKey(Job)) {
+                    room.start()
+                    // The application gets the room from here: keep its events until it
+                    // collects them. On the room's dispatcher, so no event slips between.
+                    room._events.holdForFirstCollector()
+                }
             } catch (c: CancellationException) {
                 // Cancelled just as the room was joined: nobody gets the room to disconnect it.
                 withContext(NonCancellable) { room.disconnect() }
@@ -253,7 +302,7 @@ class Room private constructor(
             val choose = deps.chooseEndpoints
             if (options.edge == EdgeMode.OFF || choose == null) return listOf(home)
             val list = try {
-                choose(claims.region, home.url, options.apiUrl, listOfNotNull(exclude))
+                choose(claims.region, home.url, options.apiUrl, listOfNotNull(exclude), claims.room ?: "")
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -294,8 +343,11 @@ class Room private constructor(
     val state: StateFlow<RoomState> = _state.asStateFlow()
 
     /**
-     * Room events. A hot flow without replay: collect before you care (events are buffered up
-     * to 256 for a slow collector, then the oldest are dropped, with a warning in the log the first time).
+     * Room events. A hot flow without replay. The first collector also receives what happened
+     * since [connect] returned, so that nothing is lost between `connect` and the first
+     * `collect`; later collectors see events from when they start. Up to 256 are buffered for a
+     * slow collector (and before the first one), then the oldest are dropped, with a warning in
+     * the log the first time.
      */
     val events: SharedFlow<RoomEvent> = _events
 
@@ -377,6 +429,9 @@ class Room private constructor(
     /** Status of tracks of our own that arrived before the answer named them. */
     private val earlyStatus = LinkedHashMap<String, TrackStatus>()
 
+    /** Server mutes (`trackMuted {by: "server"}`) of tracks of our own that arrived before the answer named them. */
+    private val earlyMute = LinkedHashMap<String, Boolean>()
+
     /** Tracks that were paused when the session was resumed and that the server has not confirmed yet. */
     private val pauseUnconfirmed = LinkedHashSet<RemoteTrackPublication>()
     private val bySid = HashMap<String, RemoteParticipant>()
@@ -417,6 +472,14 @@ class Room private constructor(
     private var maxScreenBitrate = 0
 
     private val pubSlots = ArrayList<PubSlot>()
+
+    /**
+     * The sources whose capture is being started by a publish call. A
+     * second call for the same source while the first one is still opening the device is refused
+     * before it captures: a second capture of the camera would take it from the first one, which
+     * would then be published without frames. Confined to the room's dispatcher.
+     */
+    private val claimed = HashSet<TrackSource>()
     private val subSlots = LinkedHashMap<String, SubSlot>()
     private var subOrder = 0L
 
@@ -440,6 +503,7 @@ class Room private constructor(
     private var monitorJob: Job? = null
     private var lastSample: StatsSample? = null
     private var inBackground = false
+    private var warnedBackgroundMicrophone = false
 
     // --- public surface ------------------------------------------------------
 
@@ -696,6 +760,7 @@ class Room private constructor(
             (mod?.opt("processedIn") as? String)?.ifEmpty { null },
         )
         earlyStatus.clear()
+        earlyMute.clear()
 
         val lp = joined.getJSONObject("participant")
         val resumed = askedResume && joined.opt("resumed") == true && pc != null &&
@@ -762,8 +827,12 @@ class Room private constructor(
                 emit(RoomEvent.TrackUnpublished(localParticipant, pub))
             }
             if (slot.deferred.isCompleted) slot.deferred = CompletableDeferred()
-            // The new session's track is a new one: a mute by the server did not come along.
+            // The new session's track is a new one: a mute by the server did not come along (the
+            // server tells the new publication if it still holds one). The user's own mute
+            // stands and is sent with the publication.
             slot.serverMuted = false
+            slot.serverMutedSid = null
+            slot.media.enabled = !slot.userMuted
         }
         val wire = wireParticipants(joined)
         val incoming = wire.map { it.optString("identity") }.toSet()
@@ -1225,7 +1294,6 @@ class Room private constructor(
         track.adoptViews(slot.carry)
         slot.carry = emptyList()
         val pub = LocalTrackPublication(trackSid, slot.kind, slot.source, track)
-        pub.muted = slot.muted
         pub.layers = slot.layers
         if (slot.kind == TrackKind.VIDEO && moderationEnabled) {
             pub.moderation = if (moderationStatus.available) TrackModerationState.CLEAR else TrackModerationState.UNAVAILABLE
@@ -1233,11 +1301,19 @@ class Room private constructor(
         slot.publication = pub
         lp.publications += (trackSid to pub)
         // The server may have told us about this track before it told us its sid.
-        earlyStatus.remove(trackSid)?.let { if (slot.kind == TrackKind.VIDEO) applyTrackStatus(pub, it) }
+        val early = earlyStatus.remove(trackSid)?.takeIf { slot.kind == TrackKind.VIDEO }
+        early?.let { applyTrackStatus(pub, it) }
+        earlyMute.remove(trackSid)?.let {
+            slot.serverMuted = it
+            slot.serverMutedSid = if (it) trackSid else null
+        }
+        applyMute(slot, false)
         applyCover(pub)
-        // A track muted before a rejoin stays muted: the new server session does not know.
-        if (slot.muted) signal?.send(JSONObject().put("type", "mute").put("trackSid", trackSid).put("muted", true))
+        // A track the user muted before a rejoin stays muted: the new server session does not know.
+        if (slot.userMuted) signal?.send(JSONObject().put("type", "mute").put("trackSid", trackSid).put("muted", true))
         emit(RoomEvent.TrackPublished(lp, pub))
+        // A pause that came before the sid is told now, as it would have been.
+        early?.pause?.let { emit(RoomEvent.Moderation(lp, pub, ModerationState.PAUSED, null, null, null, it.reason, it.resumesAt)) }
         slot.deferred.complete(pub)
     }
 
@@ -1273,34 +1349,55 @@ class Room private constructor(
         }
     }
 
+    /**
+     * Run a publish of a capture the SDK makes, with [source] claimed from before the capture
+     * starts until the call ends. Refuses a second call for a source being published.
+     */
+    private suspend fun <T> claiming(source: TrackSource, kind: TrackKind, block: suspend () -> T): T {
+        checkPublish(source, kind)
+        if (!claimed.add(source)) {
+            throw err(PurpleumeErrorCode.INVALID_REQUEST, "a ${source.value} ${kind.value} track is already being published")
+        }
+        try {
+            return block()
+        } finally {
+            claimed.remove(source)
+        }
+    }
+
     override suspend fun publishCamera(options: CameraOptions): LocalTrackPublication = onRoom {
-        checkPublish(TrackSource.CAMERA, TrackKind.VIDEO)
-        val media = deps.capture.camera(options)
-        val w = if (media.width > 0) media.width else options.width
-        val h = if (media.height > 0) media.height else options.height
-        val total = capBitrate(options.maxBitrate, cameraBitrate(w, h), maxCameraBitrate)
-        // The number of layers and their sizes come from the capture size, decided once here.
-        val encodings = sendEncodings(options.simulcast, w, h, total)
-        publishOwned(media, TrackSource.CAMERA, encodings, intendedLayers(encodings, w, h))
+        claiming(TrackSource.CAMERA, TrackKind.VIDEO) {
+            val media = deps.capture.camera(options)
+            val w = if (media.width > 0) media.width else options.width
+            val h = if (media.height > 0) media.height else options.height
+            val total = capBitrate(options.maxBitrate, cameraBitrate(w, h), maxCameraBitrate)
+            // The number of layers and their sizes come from the capture size, decided once here.
+            val encodings = sendEncodings(options.simulcast, w, h, total)
+            publishOwned(media, TrackSource.CAMERA, encodings, intendedLayers(encodings, w, h))
+        }
     }
 
     override suspend fun publishMicrophone(options: MicrophoneOptions): LocalTrackPublication = onRoom {
-        checkPublish(TrackSource.MICROPHONE, TrackKind.AUDIO)
-        val media = deps.capture.microphone(options)
-        publishOwned(media, TrackSource.MICROPHONE, listOf(SendEncoding(null, 1.0, null)), null)
+        claiming(TrackSource.MICROPHONE, TrackKind.AUDIO) {
+            val media = deps.capture.microphone(options)
+            publishOwned(media, TrackSource.MICROPHONE, listOf(SendEncoding(null, 1.0, null)), null)
+        }
     }
 
     override suspend fun publishScreen(permissionResult: Any, options: ScreenOptions): LocalTrackPublication = onRoom {
-        checkPublish(TrackSource.SCREEN, TrackKind.VIDEO)
+        claiming(TrackSource.SCREEN, TrackKind.VIDEO) { publishScreenClaimed(permissionResult, options) }
+    }
+
+    private suspend fun publishScreenClaimed(permissionResult: Any, options: ScreenOptions): LocalTrackPublication {
         val media = deps.capture.screen(permissionResult, options)
         val w = if (media.width > 0) media.width else 1920
         val h = if (media.height > 0) media.height else 1080
         // A screen share is always a single encoding: the server refuses a simulcast one. One
-        // larger than the room forwards is scaled down by the encoder (O3 KU7); the default
+        // larger than the room forwards is scaled down by the encoder; the default
         // bitrate follows what is sent.
         val (sw, sh) = screenShareSize(w, h, limits.maxResolution) ?: (w to h)
         val total = capBitrate(options.maxBitrate, screenBitrate(sw, sh), maxScreenBitrate)
-        publishOwned(media, TrackSource.SCREEN, screenEncodings(w, h, total, limits.maxResolution), null)
+        return publishOwned(media, TrackSource.SCREEN, screenEncodings(w, h, total, limits.maxResolution), null)
     }
 
     override suspend fun publishTrack(track: Any, kind: TrackKind, options: PublishTrackOptions): LocalTrackPublication = onRoom {
@@ -1438,28 +1535,70 @@ class Room private constructor(
 
     override suspend fun setMuted(publication: LocalTrackPublication?, source: TrackSource?, muted: Boolean) = onRoom {
         if (_state.value != RoomState.CONNECTED) throw notConnected()
-        for (slot in matching(publication, source)) {
+        val slots = matching(publication, source)
+        // Only the server lifts its own mute (protocol section 4.5). Refused here, before anything
+        // changes: no media leaves for the round trip to the server's refusal. Muting is always
+        // allowed, also while the server mutes the track: the user's mute then outlasts the server's.
+        if (!muted && slots.any { it.serverMuted }) {
+            throw err(PurpleumeErrorCode.FORBIDDEN, "the server muted this track; only the server can unmute it", retryable = false)
+        }
+        for (slot in slots) {
             // What the application asks for wins over the SDK's own background mute.
             slot.backgroundMuted = false
-            applyMute(slot, muted)
+            setUserMute(slot, muted)
         }
     }
 
-    /** Mute or unmute one of our tracks, tell the server and the application. */
-    private fun applyMute(slot: PubSlot, muted: Boolean) {
-        if (slot.muted == muted) return
-        slot.muted = muted
+    /** Mute or unmute one of our tracks for the user, tell the server and the application. */
+    private fun setUserMute(slot: PubSlot, muted: Boolean) {
+        if (slot.userMuted == muted) return
+        slot.userMuted = muted
         // Stop sending as well: the track stays published, but no media leaves.
-        slot.media.enabled = !muted
+        applyMute(slot, true)
         val pub = slot.publication ?: return // Sent once the publication is established.
-        pub.muted = muted
         val id = signal?.send(JSONObject().put("type", "mute").put("trackSid", pub.sid).put("muted", muted))
         if (id != null) {
             pendingMutes[id] = slot to !muted
             // `mute` has no success reply; forget old entries instead of waiting forever.
             if (pendingMutes.size > 32) pendingMutes.remove(pendingMutes.keys.first())
         }
-        emit(RoomEvent.TrackMuted(localParticipant, pub, muted))
+    }
+
+    /**
+     * Make a publication of our own send, and report, what the user's and the server's mutes
+     * together call for. `TrackMuted` fires when `muted` or who holds the mute changed ([emit]).
+     */
+    private fun applyMute(slot: PubSlot, emit: Boolean) {
+        val muted = slot.userMuted || slot.serverMuted
+        slot.media.enabled = !muted
+        val pub = slot.publication ?: return
+        val changed = pub.muted != muted || pub.mutedByServer != slot.serverMuted || pub.mutedByPublisher != slot.userMuted
+        pub.muted = muted
+        pub.mutedByServer = slot.serverMuted
+        pub.mutedByPublisher = slot.userMuted
+        if (changed && emit) emit(RoomEvent.TrackMuted(localParticipant, pub, muted))
+    }
+
+    /**
+     * `trackMuted` for a track of our own. Only the server reports our own tracks, and only when
+     * its mute changed (REST); `muted` is the effective state (protocol section 3.3). So a
+     * message while the server's mute of this very track is in force is its lift, even with
+     * `muted: true`: the server then still holds the publisher's own mute.
+     */
+    private fun onOwnTrackMuted(slot: PubSlot, trackSid: String, muted: Boolean) {
+        val lift = !muted || (slot.serverMuted && slot.serverMutedSid == trackSid)
+        if (lift) {
+            slot.serverMuted = false
+            slot.serverMutedSid = null
+            // The server still holds a mute of ours the user has lifted since (a `mute` lost
+            // with a socket, or not sent while the server muted the track): what the user
+            // chose stands.
+            if (muted && !slot.userMuted) signal?.send(JSONObject().put("type", "mute").put("trackSid", trackSid).put("muted", false))
+        } else {
+            slot.serverMuted = true
+            slot.serverMutedSid = trackSid
+        }
+        applyMute(slot, true)
     }
 
     /**
@@ -1468,9 +1607,9 @@ class Room private constructor(
      */
     private fun pauseForBackground(slot: PubSlot) {
         runCatching { (slot.media as? CameraControl)?.pause() }
-        if (!slot.muted) {
+        if (!slot.userMuted) {
             slot.backgroundMuted = true
-            applyMute(slot, true)
+            setUserMute(slot, true)
         }
     }
 
@@ -1707,6 +1846,7 @@ class Room private constructor(
     private fun setWireModeration(pub: TrackPublication, t: JSONObject) {
         pub.moderation = TrackModerationState.of(t.opt("moderation"))
         pub.moderationAction = if (pub.moderation == TrackModerationState.FLAGGED) ModerationAction.of(t.opt("moderationAction")) else null
+        pub.moderationPause = if (pub.moderation == TrackModerationState.PAUSED) pauseOf(t.optJSONObject("moderationPause")) else null
         // A `Track` object carries no fail mode: the room's applies.
         pub.failMode = null
         pub.failReason = null
@@ -1752,6 +1892,48 @@ class Room private constructor(
         if (status.moderation != TrackModerationState.FLAGGED) pub.moderationAction = null
         pub.failMode = if (status.moderation == TrackModerationState.UNAVAILABLE) status.failMode else null
         pub.failReason = if (status.moderation == TrackModerationState.UNAVAILABLE) status.reason else null
+        pub.moderationPause = if (status.moderation == TrackModerationState.PAUSED) status.pause else null
+    }
+
+    /**
+     * `moderation` paused / resumed (protocol section 4.8 "Paused moderation"): the account's
+     * moderation stopped or started again. A paused track flows unanalysed: no blur, no
+     * placeholder, and any fail mode of its own is gone.
+     */
+    private fun onModerationPause(m: JSONObject, state: ModerationState) {
+        val trackSid = m.opt("trackSid") as? String ?: return
+        val pause = if (state == ModerationState.PAUSED) pauseOf(m) else null
+        val found = findPublication(m.opt("participantSid"), trackSid)
+        if (found == null) {
+            // About a track of our own whose sid the answer has not told us yet.
+            if (m.opt("participantSid") == localParticipant.sid) {
+                if (pause != null) {
+                    earlyStatus[trackSid] = TrackStatus(TrackModerationState.PAUSED, null, ModerationFailMode.OPEN, pause)
+                    if (earlyStatus.size > MAX_EARLY_STATUS) earlyStatus.remove(earlyStatus.keys.first())
+                } else if (earlyStatus[trackSid]?.moderation == TrackModerationState.PAUSED) {
+                    earlyStatus.remove(trackSid)
+                }
+            }
+            return
+        }
+        val (p, pub) = found
+        if (pub.kind != TrackKind.VIDEO) return
+        if (pause != null) {
+            pub.moderation = TrackModerationState.PAUSED
+            pub.moderationPause = pause
+            pub.moderationAction = null
+            pub.failMode = null
+            pub.failReason = null
+        } else if (pub.moderation != TrackModerationState.FLAGGED) {
+            // A flag in force when the pause began stays until a verdict clears it.
+            pub.moderation = TrackModerationState.CLEAR
+            pub.moderationPause = null
+            pub.moderationAction = null
+            pub.failMode = null
+            pub.failReason = null
+        }
+        applyCover(pub)
+        emit(RoomEvent.Moderation(p, pub, state, null, null, null, pause?.reason, pause?.resumesAt))
     }
 
     /**
@@ -1765,32 +1947,29 @@ class Room private constructor(
         val pub = slot.publication ?: return
         val lp = localParticipant
 
-        // Mute. A mute made by the server is the server's to lift; our own is ours to state.
+        // Mute. A mute made by the server is the server's to lift; our own is ours to state, and
+        // is kept apart from the server's.
         val listed = t.opt("muted") == true
-        fun setMuted(muted: Boolean) {
-            slot.muted = muted
-            slot.media.enabled = !muted
-            if (pub.muted == muted) return
-            pub.muted = muted
-            emit(RoomEvent.TrackMuted(lp, pub, muted))
-        }
         if (listed && t.opt("mutedBy") == "server") {
             // As on `trackMuted {muted: true, by: "server"}`.
             slot.serverMuted = true
-            setMuted(true)
+            slot.serverMutedSid = trackSid
+            // The server takes the publisher's own mute while it mutes the track too; ours may
+            // have been lost with the socket. (An unmute cannot be said now: it is said when the
+            // server lifts its mute.)
+            if (slot.userMuted) signal?.send(JSONObject().put("type", "mute").put("trackSid", trackSid).put("muted", true))
         } else {
-            // An unknown `mutedBy` counts as `publisher` (section 8).
-            val lifted = slot.serverMuted && !listed
+            // An unknown `mutedBy` counts as `publisher` (section 8). A server mute from before
+            // the drop was lifted during it.
             slot.serverMuted = false
-            if (lifted) {
-                // The server had muted us before the drop and unmuted us during it.
-                setMuted(false)
-            } else if (slot.muted != listed) {
+            slot.serverMutedSid = null
+            if (slot.userMuted != listed) {
                 // Our last `mute` was lost with the socket. What the user chose stands (a
                 // reconnect never unmutes): say it again.
-                signal?.send(JSONObject().put("type", "mute").put("trackSid", trackSid).put("muted", slot.muted))
+                signal?.send(JSONObject().put("type", "mute").put("trackSid", trackSid).put("muted", slot.userMuted))
             }
         }
+        applyMute(slot, true)
 
         // Moderation: video only, and only a state this SDK knows.
         if (pub.kind != TrackKind.VIDEO) return
@@ -1799,21 +1978,32 @@ class Room private constructor(
             "clear" -> TrackModerationState.CLEAR
             "flagged" -> TrackModerationState.FLAGGED
             "unavailable" -> TrackModerationState.UNAVAILABLE
+            "paused" -> TrackModerationState.PAUSED
             else -> return
         }
         val action = if (state == TrackModerationState.FLAGGED) ModerationAction.of(t.opt("moderationAction")) else null
+        val pause = if (state == TrackModerationState.PAUSED) pauseOf(t.optJSONObject("moderationPause")) else null
+        val wasPaused = pub.moderation == TrackModerationState.PAUSED
+        val pauseChanged = pub.moderationPause != pause
         // The track's own status: present only while it is unavailable for a reason of its own.
         val own = state == TrackModerationState.UNAVAILABLE && t.opt("moderationFailMode") is String
         val failMode = if (own) ModerationFailMode.of(t.opt("moderationFailMode")) else null
         val reason = if (own) (t.opt("moderationReason") as? String)?.ifEmpty { null } else null
         val hadOwn = pub.moderation == TrackModerationState.UNAVAILABLE && pub.failMode != null
-        val changed = pub.moderation != state || pub.failMode != failMode || pub.failReason != reason
+        val changed = pub.moderation != state || pub.failMode != failMode || pub.failReason != reason || pauseChanged
         pub.moderation = state
         pub.moderationAction = action
         pub.failMode = failMode
         pub.failReason = reason
+        pub.moderationPause = pause
         applyCover(pub)
         if (!changed) return
+        // A pause that began, changed or ended during the gap, as the missed `moderation` said.
+        if (pause != null) {
+            emit(RoomEvent.Moderation(lp, pub, ModerationState.PAUSED, null, null, null, pause.reason, pause.resumesAt))
+        } else if (wasPaused && state != TrackModerationState.OFF) {
+            emit(RoomEvent.Moderation(lp, pub, ModerationState.RESUMED, null, null, null))
+        }
         // What the missed `trackModerationStatus` would have said. A flag raised or cleared
         // during the gap is on the publication, like for a remote track reconciled from
         // `joined.participants`: the `moderation` message that was missed (its category) is
@@ -1885,15 +2075,23 @@ class Room private constructor(
                 if (p is RemoteParticipant && pub is RemoteTrackPublication) removePublication(p, pub, true)
             }
             "trackMuted" -> {
-                val (p, pub) = findPublication(m.opt("participantSid"), m.opt("trackSid")) ?: return
                 val muted = m.opt("muted") == true
+                val found = findPublication(m.opt("participantSid"), m.opt("trackSid"))
+                if (found == null) {
+                    // A server mute of a track of our own whose sid the answer has not told us yet
+                    // (the server tells the publisher of a muted source right after the answer).
+                    val trackSid = m.opt("trackSid") as? String
+                    if (trackSid != null && m.opt("participantSid") == localParticipant.sid && m.opt("by") == "server") {
+                        earlyMute[trackSid] = muted
+                        if (earlyMute.size > MAX_EARLY_STATUS) earlyMute.remove(earlyMute.keys.first())
+                    }
+                    return
+                }
+                val (p, pub) = found
                 if (p.isLocal) {
                     // Only the server reports our own tracks: it muted or unmuted us (REST).
-                    pubSlots.firstOrNull { it.publication === pub }?.let {
-                        it.muted = muted
-                        it.serverMuted = muted
-                        it.media.enabled = !muted
-                    }
+                    pubSlots.firstOrNull { it.publication === pub }?.let { onOwnTrackMuted(it, pub.sid, muted) }
+                    return
                 }
                 if (pub.muted == muted) return
                 pub.muted = muted
@@ -1909,15 +2107,23 @@ class Room private constructor(
                 setPaused(slot, type == "subscriptionPaused")
             }
             "moderation" -> {
-                val (p, pub) = findPublication(m.opt("participantSid"), m.opt("trackSid")) ?: return
+                // A state this SDK does not know changes nothing (section 8).
                 val state = when (m.opt("state")) {
                     "flagged" -> ModerationState.FLAGGED
                     "clear" -> ModerationState.CLEAR
+                    "paused" -> ModerationState.PAUSED
+                    "resumed" -> ModerationState.RESUMED
                     else -> return
                 }
+                if (state == ModerationState.PAUSED || state == ModerationState.RESUMED) {
+                    onModerationPause(m, state)
+                    return
+                }
+                val (p, pub) = findPublication(m.opt("participantSid"), m.opt("trackSid")) ?: return
                 val action = ModerationAction.of(m.opt("action"))
                 pub.moderation = if (state == ModerationState.FLAGGED) TrackModerationState.FLAGGED else TrackModerationState.CLEAR
                 pub.moderationAction = if (state == ModerationState.FLAGGED) action else null
+                pub.moderationPause = null
                 pub.failMode = null
                 pub.failReason = null
                 applyCover(pub)
@@ -1951,6 +2157,8 @@ class Room private constructor(
                     "unavailable" -> TrackModerationState.UNAVAILABLE
                     "clear" -> TrackModerationState.CLEAR
                     "flagged" -> TrackModerationState.FLAGGED
+                    // The project's settings no longer moderate the track.
+                    "off" -> TrackModerationState.OFF
                     else -> return
                 }
                 val status = TrackStatus(
@@ -2014,12 +2222,9 @@ class Room private constructor(
 
     private fun revertMute(slot: PubSlot, previous: Boolean, wire: JSONObject) {
         log.warn("the server refused the mute change", mapOf("code" to wire.opt("code"), "message" to wire.opt("message")))
-        val pub = slot.publication
-        if (pub == null || slot !in pubSlots || pub.muted == previous) return
-        slot.muted = previous
-        slot.media.enabled = !previous
-        pub.muted = previous
-        emit(RoomEvent.TrackMuted(localParticipant, pub, previous))
+        if (slot.publication == null || slot !in pubSlots || slot.userMuted == previous) return
+        slot.userMuted = previous
+        applyMute(slot, true)
     }
 
     // --- reconnection --------------------------------------------------------
@@ -2028,7 +2233,11 @@ class Room private constructor(
         if (s !== signal || _state.value == RoomState.DISCONNECTED) return
         signal = null
         log.info("signaling closed (${info.code})")
-        val action = classifyClose(info.code)
+        // After a `kicked` the session is over whatever code the close carries.
+        val announced = info.kickedReason != null || info.kickedMessage != null
+        val action = classifyClose(info.code).let {
+            if (announced && it !is CloseAction.Final) classifyClose(closeCodeForKicked(info.kickedReason)) else it
+        }
         if (action is CloseAction.Final) {
             finalize(action.reason, closeError(action.reason, info))
             return
@@ -2286,6 +2495,12 @@ class Room private constructor(
             inBackground = true
             if (deps.keepsAliveInBackground()) return@launch
             for (slot in pubSlots) if (slot.source == TrackSource.CAMERA && slot.owned) pauseForBackground(slot)
+            // Android 9+ may give a background app silence from the microphone while the call,
+            // and its minutes, go on. Said once per room, for the developer.
+            if (!warnedBackgroundMicrophone && pubSlots.any { it.source == TrackSource.MICROPHONE && it.owned }) {
+                warnedBackgroundMicrophone = true
+                log.warn("the app went to the background without RoomForegroundService: Android may silence the microphone while the call stays connected")
+            }
         }
     }
 
@@ -2299,7 +2514,14 @@ class Room private constructor(
                 // Lift only our own background mute: a mute by the server is the server's to lift.
                 if (slot.backgroundMuted) {
                     slot.backgroundMuted = false
-                    if (!slot.serverMuted) applyMute(slot, false)
+                    if (!slot.serverMuted) {
+                        setUserMute(slot, false)
+                    } else {
+                        // An unmute is refused while the server mutes the track: it is said when
+                        // the server lifts its mute (`onOwnTrackMuted`).
+                        slot.userMuted = false
+                        applyMute(slot, true)
+                    }
                 }
             }
             // Media may have died while the process was frozen; do not wait for the ICE timers.

@@ -211,6 +211,19 @@ internal fun classifyClose(code: Int): CloseAction = when (code) {
     else -> if (code in 4000..4999) CloseAction.Final(DisconnectReason.UNKNOWN) else CloseAction.Resume
 }
 
+/**
+ * The close code a `kicked` message announces by its reason (protocol, `kicked`): the server is
+ * done with the participant, so a close that then arrives with another code (a 1006 when the
+ * socket drops before the close frame) ends the room all the same instead of rejoining.
+ * An unknown reason counts as `kicked` (4000).
+ */
+internal fun closeCodeForKicked(reason: String?): Int = when (reason) {
+    "room_closed" -> 4001
+    "replaced" -> 4003
+    "account_suspended", "free_allowance_exhausted" -> 4403
+    else -> 4000
+}
+
 /** The reason to report when the close is retryable but reconnection is disabled or impossible. */
 internal fun reasonWithoutRetry(action: CloseAction, code: Int): DisconnectReason = when (action) {
     is CloseAction.Final -> action.reason

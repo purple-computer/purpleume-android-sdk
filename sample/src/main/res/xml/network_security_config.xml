@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain ws:// and http:// only to a development server on this device or on the computer running
+  the emulator (adb reverse, or 10.0.2.2): the join carries the token. Everything else is TLS.
+  OkHttp (the SDK's WebSocket and the sample's token fetch) follows this policy.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

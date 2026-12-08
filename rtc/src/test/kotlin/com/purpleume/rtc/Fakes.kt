@@ -302,8 +302,14 @@ internal class FakeCapture : MediaCapture {
         return FakeMedia(kind, w, h, label).also { captured.add(it) }
     }
 
+    /** While set, opening the camera waits for it (the real one waits up to 2 s for a first frame). */
+    var cameraGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var cameraOpens = 0
+
     override suspend fun camera(options: CameraOptions): MediaHandle {
         cameraOptions = options
+        cameraOpens++
+        cameraGate?.await()
         return make(TrackKind.VIDEO, options.width, options.height, "camera")
     }
 

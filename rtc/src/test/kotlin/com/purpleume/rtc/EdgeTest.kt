@@ -272,7 +272,7 @@ class EdgeTest {
 
     private fun Harness.depsWith(
         sockets: SocketFactory = net,
-        choose: (suspend (String, String, String, List<String>) -> List<ConnectionInfo>)?,
+        choose: (suspend (String, String, String, List<String>, String) -> List<ConnectionInfo>)?,
     ) = RoomDeps(
         scope = roomScope,
         sockets = sockets,
@@ -289,15 +289,15 @@ class EdgeTest {
     @Test
     fun `connects to the chosen edge and reports it in connectionInfo`() = roomTest {
         val asked = ArrayList<List<Any>>()
-        val deps = depsWith { region, home, api, exclude ->
-            asked.add(listOf(region, home, api, exclude))
+        val deps = depsWith { region, home, api, exclude, room ->
+            asked.add(listOf(region, home, api, exclude, room))
             listOf(ConnectionInfo(E1, ConnectionVia.EDGE, "sjc-e1", 20.0), ConnectionInfo(HOME, ConnectionVia.HOME))
         }
         val room = Room.connectWith(makeToken(), ConnectOptions(), deps)
         assertEquals(listOf(E1), net.sockets.map { it.url })
         assertEquals(ConnectionInfo(E1, ConnectionVia.EDGE, "sjc-e1", 20.0), room.connectionInfo)
         assertEquals("sjc", room.region)
-        assertEquals(listOf(listOf<Any>("sjc", HOME, DEFAULT_API_URL, emptyList<String>())), asked)
+        assertEquals(listOf(listOf<Any>("sjc", HOME, DEFAULT_API_URL, emptyList<String>(), "standup")), asked)
         room.disconnect()
     }
 
@@ -306,7 +306,7 @@ class EdgeTest {
         val sockets = SocketFactory { url, listener ->
             if (url == E1) throw IllegalStateException("unreachable") else net.open(url, listener)
         }
-        val deps = depsWith(sockets) { _, _, _, _ ->
+        val deps = depsWith(sockets) { _, _, _, _, _ ->
             listOf(ConnectionInfo(E1, ConnectionVia.EDGE, "sjc-e1", 5.0), ConnectionInfo(HOME, ConnectionVia.HOME, rttMs = 30.0))
         }
         val room = Room.connectWith(makeToken(), ConnectOptions(), deps)
@@ -318,7 +318,7 @@ class EdgeTest {
     @Test
     fun `edge OFF and an explicit rtcUrl connect without choosing`() = roomTest {
         var calls = 0
-        val deps = depsWith { _, _, _, _ ->
+        val deps = depsWith { _, _, _, _, _ ->
             calls++
             listOf(ConnectionInfo(E1, ConnectionVia.EDGE, "sjc-e1"))
         }
@@ -334,7 +334,7 @@ class EdgeTest {
     @Test
     fun `a drained node is left for another endpoint of the region`() = roomTest {
         val asked = ArrayList<List<String>>()
-        val deps = depsWith { _, _, _, exclude ->
+        val deps = depsWith { _, _, _, exclude, _ ->
             asked.add(exclude)
             if (exclude.isEmpty()) {
                 listOf(ConnectionInfo(E1, ConnectionVia.EDGE, "sjc-e1", 5.0), ConnectionInfo(HOME, ConnectionVia.HOME, rttMs = 30.0))
@@ -358,7 +358,7 @@ class EdgeTest {
     @Test
     fun `on an edge, a dropped connection is resumed on the same edge - nothing is chosen again`() = roomTest {
         var calls = 0
-        val deps = depsWith { _, _, _, _ ->
+        val deps = depsWith { _, _, _, _, _ ->
             calls++
             listOf(ConnectionInfo(E1, ConnectionVia.EDGE, "sjc-e1", 20.0), ConnectionInfo(C2, ConnectionVia.CORE, rttMs = 30.0, coreId = "ams"))
         }
@@ -376,7 +376,7 @@ class EdgeTest {
     @Test
     fun `on a core, a dropped connection chooses again without it and joins as a new session`() = roomTest {
         val asked = ArrayList<List<String>>()
-        val deps = depsWith { _, _, _, exclude ->
+        val deps = depsWith { _, _, _, exclude, _ ->
             asked.add(exclude)
             if (exclude.isEmpty()) {
                 listOf(ConnectionInfo(C2, ConnectionVia.CORE, rttMs = 20.0, coreId = "ams"), ConnectionInfo(GHOME, ConnectionVia.HOME))
@@ -401,9 +401,33 @@ class EdgeTest {
 
     @Test
     fun `a failing chooser means the home`() = roomTest {
-        val deps = depsWith { _, _, _, _ -> throw IllegalStateException("boom") }
+        val deps = depsWith { _, _, _, _, _ -> throw IllegalStateException("boom") }
         val room = Room.connectWith(makeToken(), ConnectOptions(), deps)
         assertEquals(ConnectionInfo(HOME, ConnectionVia.HOME), room.connectionInfo)
         room.disconnect()
+    }
+
+    // --- the join carries the token --------------------------------------
+
+    @Test
+    fun `a plain ws node in the region list is not used unless the list came over plain http`() = runTest {
+        val plain = "ws://sjc-e3.rtc.purpleume.com/rtc?v=1"
+        val listed = region().let {
+            it.copy(
+                rtcUrl = "http://sjc.rtc.purpleume.com/rtc",
+                edges = it.edges + EdgeInfo("sjc-e3", "Edge 3", plain.removeSuffix("?v=1"), "https://sjc-e3.rtc.purpleume.com/ping"),
+            )
+        }
+        fun chooser() = EdgeChooser(listRegions = { listOf(listed) }, measure = { _, _, _ -> 10.0 to null }, now = { 0L })
+
+        val secure = urls(chooser().choose("sjc", HOME, DEFAULT_API_URL))
+        assertTrue("no plain node: $secure", secure.none { it.startsWith("ws://") })
+        assertEquals("the plain home falls back to the token's region", HOME, secure.last())
+        assertTrue(secure.containsAll(listOf(E1, E2)))
+
+        // A region list from a local development server over plain HTTP may name plain nodes.
+        val dev = urls(chooser().choose("sjc", HOME, "http://localhost:8080"))
+        assertTrue(dev.contains(plain))
+        assertEquals("ws://sjc.rtc.purpleume.com/rtc?v=1", dev.last())
     }
 }

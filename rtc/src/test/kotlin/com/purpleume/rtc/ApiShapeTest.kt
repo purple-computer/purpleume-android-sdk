@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** O3 review MB20: the public option and value types can grow without breaking binary compatibility. */
+/** The public option and value types can grow without breaking binary compatibility. */
 class ApiShapeTest {
 
     @Test

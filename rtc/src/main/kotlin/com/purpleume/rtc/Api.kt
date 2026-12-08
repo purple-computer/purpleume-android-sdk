@@ -60,20 +60,46 @@ enum class ModerationAction(val value: String) {
     }
 }
 
-/** Whether a track is currently flagged. */
-enum class ModerationState(val value: String) { FLAGGED("flagged"), CLEAR("clear") }
+/**
+ * What a [RoomEvent.Moderation] says about a track. [FLAGGED] / [CLEAR]: a flag was raised or
+ * lifted. [PAUSED]: the account's moderation is paused (the Free plan's monthly limit, or a
+ * sign-up under review); no video is analysed (with fail mode `open` it keeps flowing, with
+ * `closed` the server holds it back) and the SDK shows no blur and no placeholder. [RESUMED]: it is analysed again (the publication is `CLEAR`).
+ */
+enum class ModerationState(val value: String) { FLAGGED("flagged"), CLEAR("clear"), PAUSED("paused"), RESUMED("resumed") }
+
+/**
+ * Why a track's moderation is paused and until when ([TrackPublication.moderationPause]).
+ *
+ * @property reason `"quota"` (the Free plan's moderation minutes, or its free allowance, are used
+ *   up) or `"review"` (the account's sign-up is under review). Treat unknown values as opaque.
+ * @property resumesAt When moderation resumes by itself, milliseconds since the Unix epoch;
+ *   usually set with `"quota"` (the next billing period), `null` when no date is known.
+ *
+ * Compares by value (not a `data class`, so that it can grow without breaking binary
+ * compatibility).
+ */
+class ModerationPause(val reason: String, val resumesAt: Long?) {
+    private fun fields(): List<Any?> = listOf(reason, resumesAt)
+    override fun equals(other: Any?): Boolean = other is ModerationPause && other.fields() == fields()
+    override fun hashCode(): Int = fields().hashCode()
+    override fun toString(): String = "ModerationPause(reason=$reason, resumesAt=$resumesAt)"
+}
 
 /**
  * Moderation state of a publication. `OFF`: not moderated. `UNAVAILABLE`: the track is not being
  * analysed: moderation is down for the room ([RoomEvent.ModerationStatus]) or this one track
  * cannot be analysed ([RoomEvent.TrackModerationStatus]). With fail mode `CLOSED` the server
- * withholds the track meanwhile.
+ * withholds the track meanwhile. `PAUSED`: the account's moderation is paused
+ * ([TrackPublication.moderationPause] says why); the track flows unanalysed, whatever the fail
+ * mode, and is neither blurred nor covered.
  */
 enum class TrackModerationState(val value: String) {
     OFF("off"),
     CLEAR("clear"),
     FLAGGED("flagged"),
-    UNAVAILABLE("unavailable");
+    UNAVAILABLE("unavailable"),
+    PAUSED("paused");
 
     companion object {
         internal fun of(value: Any?): TrackModerationState = entries.firstOrNull { it.value == value } ?: OFF
@@ -736,11 +762,17 @@ class EdgeInfo internal constructor(
     val rtcUrl: String,
     /** Endpoint for [measureRtt]. */
     val pingUrl: String,
+    /**
+     * Location of the edge, e.g. `"nrt"`. Edges of one location share a network path; the SDK
+     * sends all participants of a room to the same edge of a location. `null` when the server
+     * lists none (the edge is then a location of its own).
+     */
+    val pop: String? = null,
 ) {
-    private fun fields(): List<Any?> = listOf(id, name, rtcUrl, pingUrl)
+    private fun fields(): List<Any?> = listOf(id, name, rtcUrl, pingUrl, pop)
     override fun equals(other: Any?): Boolean = other is EdgeInfo && other.fields() == fields()
     override fun hashCode(): Int = fields().hashCode()
-    override fun toString(): String = "EdgeInfo(id=$id, name=$name, rtcUrl=$rtcUrl, pingUrl=$pingUrl)"
+    override fun toString(): String = "EdgeInfo(id=$id, name=$name, rtcUrl=$rtcUrl, pingUrl=$pingUrl, pop=$pop)"
 }
 
 /** Result of [measureRtt]. */

@@ -63,11 +63,26 @@ private class CameraMedia(
     private var capturing = true
     private var released = false
 
+    /** Lost before anyone listened: told to the first listener. */
+    private var lostUnreported = false
+
+    override var onEnded: (() -> Unit)?
+        get() = super.onEnded
+        set(value) {
+            val tell = synchronized(this) {
+                super.onEnded = value
+                (value != null && lostUnreported).also { if (it) lostUnreported = false }
+            }
+            if (tell) value?.invoke()
+        }
+
     /** The camera failed or was taken by another app while capturing: the publication ends. */
-    @Synchronized
     fun lost() {
-        if (released || !capturing) return
-        onEnded?.invoke()
+        val tell = synchronized(this) {
+            if (released || !capturing) return
+            super.onEnded.also { if (it == null) lostUnreported = true }
+        }
+        tell?.invoke()
     }
 
     override suspend fun switchCamera(): CameraFacing {
@@ -147,13 +162,16 @@ internal class AndroidCapture(private val context: Context) : MediaCapture {
 
         val factory = RtcEngine.factory(context)
         var media: CameraMedia? = null
+        // The camera failed or was taken (by another app, or by a second capture) while it was
+        // still opening, before there is a media to report it on.
+        val lostWhileOpening = AtomicBoolean(false)
         val events = object : CameraVideoCapturer.CameraEventsHandler {
             override fun onCameraError(error: String?) {
-                media?.lost()
+                media?.lost() ?: lostWhileOpening.set(true)
             }
 
             override fun onCameraDisconnected() {
-                media?.lost()
+                media?.lost() ?: lostWhileOpening.set(true)
             }
 
             override fun onCameraFreezed(error: String?) = Unit
@@ -179,8 +197,15 @@ internal class AndroidCapture(private val context: Context) : MediaCapture {
         // The camera picks the nearest size it supports, and a phone held upright turns it: the
         // layers are sized from what the first frame shows, not from what was asked.
         val (w, h) = firstFrameSize(track) ?: (options.width to options.height)
-        return CameraMedia(track, source, capturer, helper, enumerator, facing, w, h, options.width, options.height, options.frameRate)
-            .also { media = it }
+        val made = CameraMedia(track, source, capturer, helper, enumerator, facing, w, h, options.width, options.height, options.frameRate)
+        media = made
+        if (lostWhileOpening.get()) {
+            // Publishing a camera that sends no frames would show the others a black picture
+            // and the user no error.
+            made.release()
+            throw err(PurpleumeErrorCode.DEVICE_IN_USE, "the camera was lost while it was starting (it may be in use)")
+        }
+        return made
     }
 
     /** Width and height of the first frame as displayed, or `null` when none comes in time. */

@@ -298,7 +298,7 @@ internal object Platform {
             platform = "android/${Build.VERSION.SDK_INT}",
             keepsAliveInBackground = { RoomForegroundService.isRunning },
             onFinalized = cleanup,
-            chooseEndpoints = { region, homeUrl, apiUrl, exclude -> defaultEdgeChooser.choose(region, homeUrl, apiUrl, exclude) },
+            chooseEndpoints = { region, homeUrl, apiUrl, exclude, room -> defaultEdgeChooser.choose(region, homeUrl, apiUrl, exclude, room = room) },
             watcher = AndroidViewWatcher,
         )
         val room = Room.connectWith(token, options, deps)

@@ -1,6 +1,6 @@
 # purpleUMe RTC SDK for Android
 
-`com.purpleume:rtc` 0.1.0-beta.2. Kotlin, minSdk 24, [signaling protocol](https://purpleume.com/docs/protocol/) v1.
+`com.purpleume:rtc` 0.1.0-beta.3. Kotlin, minSdk 24, [signaling protocol](https://purpleume.com/docs/protocol/) v1.
 The public API mirrors the [Web SDK](https://github.com/purple-computer/purpleume-js-sdk): `Room`, `LocalParticipant`,
 `RemoteParticipant`, `TrackPublication`, `Track`, the same events, error codes and disconnect
 reasons. What differs is the Kotlin shape: `suspend` functions, `StateFlow` / `SharedFlow`, and
@@ -40,7 +40,7 @@ Then in the module's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.purpleume:rtc:0.1.0-beta.2")
+    implementation("com.purpleume:rtc:0.1.0-beta.3")
 }
 ```
 
@@ -110,7 +110,7 @@ lifecycleScope.launch {
         when (event) {
             is RoomEvent.TrackSubscribed -> if (event.track.kind == TrackKind.VIDEO) event.track.attach(remoteRenderer)
             is RoomEvent.TrackUnsubscribed -> { /* the SDK already detached it */ }
-            is RoomEvent.Moderation -> { /* flagged / cleared; autoBlur already hid the video */ }
+            is RoomEvent.Moderation -> { /* flagged / cleared (autoBlur already hid the video), or paused / resumed */ }
             is RoomEvent.TrackModerationStatus -> { /* one track is not analysed, or is again */ }
             is RoomEvent.Disconnected -> showEnded(event.reason)
             else -> Unit                          // new events may appear in minor versions
@@ -131,8 +131,10 @@ room.disconnect()
 - `Room.connect` is a `suspend` function; cancel the calling coroutine to abort it.
 - `room.state` is a `StateFlow<RoomState>`; `room.events` is a `SharedFlow<RoomEvent>` without
   replay. Participants already in the room at connect time are in `room.remoteParticipants`, not
-  in events; with `autoSubscribe` (default) their tracks arrive as `TrackSubscribed` events, so
-  start collecting right after `connect` returns, and also walk `remoteParticipants` once.
+  in events; with `autoSubscribe` (default) their tracks arrive as `TrackSubscribed` events.
+  The first collector of `room.events` also receives what happened since `connect` returned (up
+  to 256 events, as on iOS), so nothing is lost before you start collecting; walk
+  `remoteParticipants` once as well.
 - Every failure is a `PurpleumeException`; branch on `code` (`reason` refines it where the server
   says more, e.g. `FORBIDDEN` with `"moderation_unavailable_in_region"`, `"plan_resolution_limit"`
   or `"room_resolution_mismatch"` on a refused connect, `REGION_AT_CAPACITY` with
@@ -143,16 +145,26 @@ room.disconnect()
   there, so your `else ->` branch can tell it apart.
 - Since `0.1.0-beta.2`: when the server removes you, `RoomEvent.Disconnected.error` carries the
   `kicked` notice: `reason` (`"kicked"`, `"banned"`, `"moderation"` with `DisconnectReason.KICKED`
-  and code `FORBIDDEN`; `"account_suspended"`, `"free_allowance_exhausted"` with `FORBIDDEN`;
+  and code `FORBIDDEN`; `"account_suspended"`, `"free_allowance_exhausted"`, `"spending_limit"` with `FORBIDDEN`;
   `"room_closed"`, `"replaced"` with code `NOT_CONNECTED`) and the server's message, whatever the
   close code. `ROOM_CLOSED` and `REPLACED` have `error == null` when no notice arrived.
 - Since `0.1.0-beta.2`: `RoomEvent.ParticipantLeft.reason` is the server's
   `participantLeft.reason` (`"left"`, `"kicked"`, `"timeout"`, ...; `null` when the SDK found the
   participant gone while reconnecting), and `RoomEvent.Moderation.incidentId` the id of the
   moderation incident, when the server sent one.
+- Your own publication keeps the server's mute and yours apart: `mutedByServer` is set while
+  the server mutes it (a host muting you through the REST API), `mutedByPublisher` while you do
+  (`setMuted`, and the camera the SDK mutes while the app is in the background); `muted` is true
+  while either is. While the server mutes a track, `setMuted(..., false)` throws `FORBIDDEN` and
+  changes nothing; muting it yourself is allowed, and a track you muted stays muted when the
+  server lifts its mute. After a reconnect without resume the server tells the new publication
+  again if it still mutes the source; the SDK never turns the server's mute into yours.
+  `RoomEvent.TrackMuted` also fires for your own publications when only who holds the mute
+  changes.
 - Where to connect is chosen from the token's `region` (`ConnectOptions.edge`, default
   `EdgeMode.AUTO`): normally the best edge node of the region, by round-trip time and load
-  (`listRegions` + `/ping`). The cores (Fremont, Amsterdam) are a cover: the SDK connects to one
+  (`listRegions` + `/ping`). When a location has several edges (`EdgeInfo.pop`), all participants
+  of a room (the token's `room`) are sent to the same edge of that location. The cores (Fremont, Amsterdam) are a cover: the SDK connects to one
   directly only when no edge answers, and to the region's URL
   (`wss://{region}.rtc.purpleume.com/rtc?v=1`) when no core answers either. On an edge the room
   stays put when it moves between cores; a room connected to a core chooses again and joins as a
@@ -193,7 +205,8 @@ A change of the default network (Wi-Fi to cellular) triggers an ICE restart on i
 After a resume (`resumed = true`) your own publications are brought in line with what the
 server holds, with the events a live change would have made: `TrackMuted` when the server
 muted or unmuted a track meanwhile, `TrackModerationStatus` when a track stopped being analysed
-or is analysed again, and the cover of the preview follows (`block` and fail mode `closed`
+or is analysed again, `Moderation` (`PAUSED` / `RESUMED`) when the account's moderation was paused
+or resumed meanwhile, and the cover of the preview follows (`block` and fail mode `closed`
 black it out, `blur` blurs it). Your own mute always stands: when the server did not get it,
 the SDK sends it again, and a reconnect never unmutes you.
 
@@ -276,6 +289,35 @@ a track, so that the renderer does not keep showing the last frame that arrived:
 It looks the same as the blur fallback: tell the cases apart from the events and
 `publication.moderation`. The placeholder goes when the track is analysed again.
 
+When the project's moderation settings stop moderating a published track, it becomes
+`TrackModerationState.OFF` (`TrackModerationStatus(moderation = OFF)`): any blur or placeholder
+is removed.
+
+#### When the account's moderation is paused
+
+On the Free plan moderation has a monthly limit; when the account reaches it, uses up its free
+allowance, or while its sign-up is under review, the moderation of all its rooms is paused and no
+video is analysed. With fail mode `open` the video keeps flowing; with `closed` the server forwards
+no video that has not been analysed (after the pause a track flows again once judged). The SDK
+shows **no blur and no placeholder** for a paused track. Each moderated video track gets a `Moderation` event:
+
+```kotlin
+is RoomEvent.Moderation -> when (event.state) {
+    // reason: "quota" or "review" (treat others as opaque); resumesAt: epoch millis, or null
+    ModerationState.PAUSED -> holdBackFromPublicView(event.publication, event.reason, event.resumesAt)
+    ModerationState.RESUMED -> releaseHold(event.publication) // analysed again; moderation is CLEAR
+    else -> Unit
+}
+```
+
+While paused, `publication.moderation` is `TrackModerationState.PAUSED` and
+`publication.moderationPause` holds `ModerationPause(reason, resumesAt)` (`null` otherwise).
+`category` and `action` are `null` on `PAUSED` and `RESUMED`. A participant who joins during a
+pause sees `PAUSED` on the remote tracks without an event. `ModerationStatus` does not change a
+paused track, and a track that was flagged when the pause began stays flagged. What to do with
+video that is not analysed is your choice; we recommend holding it back from people who did not
+choose to see it.
+
 `ModerationOptions(autoBlur = false)` turns off **only the blur** for action `blur` (render those
 tracks yourself from the events). The placeholder for a withheld track is always applied, to
 remote renderers and to your own preview alike, whatever `autoBlur` says.
@@ -335,7 +377,11 @@ audio session to you.
 Without anything else, when no activity of your app is visible the SDK pauses camera capture
 (Android stops background camera access anyway) and resumes it when you return; the connection
 is kept as long as the OS keeps the process running, and is re-established by the normal
-reconnection logic otherwise.
+reconnection logic otherwise. While connected, the participant stays in the room and its minutes
+count, but Android 9 and later may give a background app silence from the microphone: the
+others hear nothing and are not told. The SDK logs a warning the first time this happens. Use
+`RoomForegroundService` for calls that go on in the background, or mute or leave when your app
+goes to the background.
 
 To keep a call alive in the background, opt in to `RoomForegroundService`: declare it in your
 manifest (snippet in its KDoc: service entry plus the `FOREGROUND_SERVICE_*` permissions), then
@@ -410,6 +456,7 @@ Both work without a token and without a `Room`.
 | event `connectionQuality` | `RoomEvent.ConnectionQualityChanged` |
 | `PurpleumeError` | `PurpleumeException` (same members: `code`, `retryable`, `retryAfterMs`, `reason`; plus `serverCode`, since `0.1.0-beta.2`) |
 | `setQuality` / `setPriority` return at once | `suspend` functions |
+| `moderation` event `resumesAt`, `moderationPause.resumesAt`: a `Date` | `Long?`, milliseconds since the Unix epoch |
 | blur and placeholder are CSS filters | blur is a `RenderEffect` or a black placeholder (see Moderation) |
 | `playbackBlocked`, `resumePlayback`, `trackRestarted`, `trackEnded`, `devicesChanged`, `autoPrioritizeVisible` | not applicable (no autoplay policy; capture pauses and resumes with the app) |
 | — | `switchCamera()`, `room.audio`, `RoomForegroundService` |
@@ -427,13 +474,14 @@ listed here. Web names are the reference.
 | Publish microphone | `localParticipant.publishMicrophone(options)` | `localParticipant.publishMicrophone(MicrophoneOptions)` |
 | Publish screen | `localParticipant.publishScreen(options)` (browser picker) | `localParticipant.publishScreen(consentIntent, ScreenOptions)` |
 | Unpublish, mute | `unpublish(pub \| source)`, `setMuted(pub \| source, muted)` | the same |
+| Who muted your track | `localPublication.mutedByServer`, `mutedByPublisher` | the same names |
 | Subscribe | `publication.subscribe()` / `unsubscribe()`; option `autoSubscribe`; events `trackSubscribed` / `trackUnsubscribed` | the same; `RoomEvent.TrackSubscribed` / `TrackUnsubscribed` |
 | setQuality | `publication.setQuality('low' \| 'medium' \| 'high' \| 'auto')`, `publication.quality` | `publication.setQuality(VideoQuality.LOW)` (suspend), `publication.quality` |
 | setPriority | `publication.setPriority(n)`, `publication.priority` | `publication.setPriority(n)` (suspend), `publication.priority` |
 | Paused | `publication.paused`; events `trackPaused` / `trackResumed` `{participant, publication, reason}` | `publication.paused`; `RoomEvent.TrackPaused` / `TrackResumed(participant, publication, reason)` |
 | Layers | `publication.layers`: `TrackLayer[] \| undefined` (`{rid, width?, height?}`), local and remote | `publication.layers`: `List<TrackLayer>?`, local and remote |
 | Moderation events | `moderation`, `moderationStatus`, `trackModerationStatus` | `RoomEvent.Moderation`, `ModerationStatus`, `TrackModerationStatus` |
-| Moderation state | `room.moderationStatus` (`available`, `failMode`, `processedIn`), `localParticipant.videoModerated`, `localParticipant.unmoderatedReason`, `publication.moderation`; option `moderation.autoBlur` (the blur only: the placeholder for withheld video is always applied) | the same names; `ModerationOptions(autoBlur)`, the same rule |
+| Moderation state | `room.moderationStatus` (`available`, `failMode`, `processedIn`), `localParticipant.videoModerated`, `localParticipant.unmoderatedReason`, `publication.moderation`, `publication.moderationPause`; option `moderation.autoBlur` (the blur only: the placeholder for withheld video is always applied) | the same names; `ModerationOptions(autoBlur)`, the same rule |
 | Errors | `PurpleumeError`: `code`, `retryable`, `retryAfterMs`, `reason`, `limit` (an unknown `code` is passed through) | `PurpleumeException`: `code`, `retryable`, `retryAfterMs`, `reason`, `limit`; an unknown code is `UNKNOWN` with the string in `serverCode` (since `0.1.0-beta.2`) |
 | Limits | event `limitExceeded` `{limit, message}`; `PurpleumeError.limit` on the refused call (`publish_tracks`, `subscribe_tracks`, `room_participants`, `project_participants`, `region_capacity`, or a value the SDK does not know) | `RoomEvent.LimitExceeded(limit, message)`; `PurpleumeException.limit` |
 | Rendering | `track.attach()` / `attach(element)` / `detach()`, `track.attachedElements` | `track.attach(SurfaceViewRenderer \| TextureViewRenderer)` / `detach()`, `track.attachedRenderers` |

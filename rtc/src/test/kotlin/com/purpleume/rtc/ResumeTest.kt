@@ -112,13 +112,19 @@ class ResumeTest {
         val mic = room.localParticipant.publishMicrophone()
         ws.push(msg("trackMuted").put("participantSid", "pa_local_1").put("trackSid", mic.sid).put("muted", true).put("by", "server"))
         settle()
+        // The user muted too while the server muted the track.
+        room.localParticipant.setMuted(mic, true)
         events.clear()
-        // The server lifted its own mute; the publisher's is still in force there.
+        // The server lifted its own mute during the gap; the publisher's is still in force there.
         net.ownTracks = tracks(own(mic.sid, "microphone", muted = true).put("mutedBy", "publisher"))
         dropAndResume()
         assertTrue(mic.muted)
+        assertFalse(mic.mutedByServer)
+        assertTrue(mic.mutedByPublisher)
+        assertFalse(capture.captured[0].enabled)
         assertTrue(ws.sentOf("mute").isEmpty())
-        assertTrue(eventsOf<RoomEvent.TrackMuted>().isEmpty())
+        // Who holds the mute changed; `muted` did not.
+        assertEquals(listOf(true), eventsOf<RoomEvent.TrackMuted>().map { it.muted })
     }
 
     @Test

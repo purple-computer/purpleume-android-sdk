@@ -213,7 +213,7 @@ internal fun screenBitrate(width: Int, height: Int): Int {
  * Largest screen-share picture, width x height, the server forwards in a room of each class
  * (`joined.limits.maxResolution`). The same values as the server's internal/sfu/roomclass.go:
  * one class step above the room (2560x1440, 3840x2160, 7680x4320) with its 1.5 times slack.
- * A class not listed here is not scaled (O3 KU7).
+ * A class not listed here is not scaled.
  */
 internal val SCREEN_MAX_PIXELS: Map<String, Long> = mapOf(
     "720p" to 2560L * 1440 * 3 / 2,
