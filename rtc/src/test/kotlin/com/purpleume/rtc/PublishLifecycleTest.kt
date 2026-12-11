@@ -47,6 +47,26 @@ class PublishLifecycleTest {
     }
 
     @Test
+    fun `the publish timeout says where the publish stood`() = roomTest {
+        val room = connect()
+        net.holdOffers = true
+        var failure: PurpleumeException? = null
+        scope.launch {
+            try {
+                room.localParticipant.publishCamera()
+            } catch (e: PurpleumeException) {
+                failure = e
+            }
+        }
+        settle()
+        advance(OPERATION_TIMEOUT_MS)
+        val e = failure!!
+        assertEquals(PurpleumeErrorCode.TIMEOUT, e.code)
+        assertTrue(e.message, Regex("^publish timed out after 15000 ms \\(camera in an offer sent 15\\.0 s ago; .+\\)$").matches(e.message ?: ""))
+        assertTrue("the capture is released", capture.captured.single().released)
+    }
+
+    @Test
     fun `a publishTrack cancelled by its caller gives the slot back but leaves the track alone`() = roomTest {
         val room = connect()
         net.holdOffers = true

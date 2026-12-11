@@ -75,13 +75,16 @@ import kotlin.math.roundToLong
 /** How long `publish*` and `subscribe` wait for the server before failing with `timeout`. */
 internal const val OPERATION_TIMEOUT_MS = 15_000L
 
+/** A duration for a message: `12.3 s`. */
+internal fun seconds(ms: Long): String = String.format(java.util.Locale.ROOT, "%.1f s", maxOf(0L, ms) / 1000.0)
+
 /** How long [ConnectOptions.getToken] may take before the attempt counts as failed. */
 internal const val TOKEN_TIMEOUT_MS = 10_000L
 private const val QUALITY_INTERVAL_MS = 5_000L
 
 /** ICE often recovers from `disconnected` by itself; restart only when it does not. */
 private const val ICE_DISCONNECTED_GRACE_MS = 3_000L
-internal const val SDK_VERSION = "0.1.0-beta.4"
+internal const val SDK_VERSION = "0.1.0-beta.5"
 
 /** `trackModerationStatus` (and `moderation` paused) messages kept for tracks of our own whose sid the answer has not told us yet. */
 private const val MAX_EARLY_STATUS = 16
@@ -195,6 +198,9 @@ private class PubSlot(
 
     /** Views to hand to the next Track object after a rejoin. */
     var carry: List<Any> = emptyList()
+
+    /** When an offer first carried this track (`RoomDeps.now`), for the timeout message. */
+    var offeredAt: Long? = null
 }
 
 /** A remote track the client receives, or asked to receive. */
@@ -465,7 +471,13 @@ class Room private constructor(
     /** A connection that is still opening or joining, so it can be cancelled. */
     private var connecting: SignalingConnection? = null
     private var pc: RtcPeer? = null
-    private val negotiator = Negotiator(scope, { performOffer(it) }) { _state.value == RoomState.CONNECTED && pc != null && signal?.isOpen == true }
+    private val negotiator = Negotiator(scope, {
+        try {
+            performOffer(it)
+        } finally {
+            setOfferStage("idle")
+        }
+    }) { _state.value == RoomState.CONNECTED && pc != null && signal?.isOpen == true }
     private var resumeToken = ""
     private var resumeWindowMs = 60_000L
     private var maxCameraBitrate = 0
@@ -1083,6 +1095,22 @@ class Room private constructor(
     private fun wantedQuality(pub: RemoteTrackPublication): VideoQuality = lowerQuality(pub.quality, pub.autoQuality ?: VideoQuality.AUTO)
 
     /** One offer/answer exchange carrying the complete desired state. Driven by the [Negotiator]. */
+    /** The step of the offer/answer exchange in progress, and since when; see [offerStageNote]. */
+    private var offerStage = "idle"
+    private var offerStageSince = 0L
+
+    private fun setOfferStage(stage: String) {
+        offerStage = stage
+        offerStageSince = deps.now()
+    }
+
+    /** Where the offer/answer exchange stands, for a timeout message. */
+    private fun offerStageNote(now: Long): String = when {
+        offerStage != "idle" -> "$offerStage for ${seconds(now - offerStageSince)}"
+        signal?.isOpen == true -> "no offer in progress"
+        else -> "no offer in progress, signaling not connected"
+    }
+
     private suspend fun performOffer(iceRestart: Boolean) {
         val peer = pc ?: throw stale()
         val s = signal ?: throw stale()
@@ -1100,6 +1128,7 @@ class Room private constructor(
             pubs = pubSlots.toList()
             subs = orderedSubs()
             released = releasing.keys.toList()
+            setOfferStage("creating an offer")
             val offer = peer.createOffer(iceRestart)
             if (!live()) throw stale()
             peer.setLocalOffer(offer)
@@ -1144,6 +1173,9 @@ class Room private constructor(
         }
         log.debug("offer", mapOf("publications" to publications, "subscriptions" to subscriptions, "iceRestart" to iceRestart))
 
+        val sent = deps.now()
+        for (slot in pubs) if (slot.transceiver.mid != null && slot.offeredAt == null) slot.offeredAt = sent
+        setOfferStage("waiting for the answer")
         val reply = try {
             s.request(JSONObject().put("type", "offer").put("sdp", sdp).put("publications", publications).put("subscriptions", subscriptions), OFFER_TIMEOUT_MS)
         } catch (e: PurpleumeException) {
@@ -1181,6 +1213,7 @@ class Room private constructor(
             throw reason
         }
         if (!live()) throw stale()
+        setOfferStage("applying the answer")
         for (c in pendingCandidates) peer.addIceCandidate(c)
         pendingCandidates.clear()
 
@@ -1487,11 +1520,15 @@ class Room private constructor(
             throw c
         }
         return published ?: run {
+            val now = deps.now()
+            val offered = slot.offeredAt?.let { "in an offer sent ${seconds(now - it)} ago" } ?: "not in an offer yet"
+            val detail = "${slot.source.value} $offered; ${offerStageNote(now)}"
+            log.warn("publish timed out: $detail")
             if (slot.publication == null && slot in pubSlots) {
                 dropSlot(slot, err(PurpleumeErrorCode.TIMEOUT, "publish timed out"))
                 negotiator.request()
             }
-            throw err(PurpleumeErrorCode.TIMEOUT, "publish timed out after $OPERATION_TIMEOUT_MS ms")
+            throw err(PurpleumeErrorCode.TIMEOUT, "publish timed out after $OPERATION_TIMEOUT_MS ms ($detail)")
         }
     }
 
@@ -1645,12 +1682,14 @@ class Room private constructor(
             throw toError(e, PurpleumeErrorCode.CONNECTION_FAILED)
         }
         withTimeoutOrNull(OPERATION_TIMEOUT_MS) { deferred.await() } ?: run {
+            val detail = offerStageNote(deps.now())
+            log.warn("subscribe timed out: $detail")
             val slot = subSlots[publication.sid]
             if (slot != null && !slot.established) {
                 endSubscription(publication, err(PurpleumeErrorCode.TIMEOUT, "subscribe timed out"))
                 negotiator.request()
             }
-            throw err(PurpleumeErrorCode.TIMEOUT, "subscribe timed out after $OPERATION_TIMEOUT_MS ms")
+            throw err(PurpleumeErrorCode.TIMEOUT, "subscribe timed out after $OPERATION_TIMEOUT_MS ms ($detail)")
         }
     }
 
