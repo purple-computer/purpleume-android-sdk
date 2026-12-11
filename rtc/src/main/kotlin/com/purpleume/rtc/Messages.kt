@@ -71,6 +71,9 @@ class SentMessage internal constructor(
 
 private const val HELLO_TIMEOUT_MS = 10_000L
 private const val ACK_TIMEOUT_MS = 10_000L
+
+/** How long a send waits for a connection that is being opened (#234). */
+private const val OPEN_WAIT_MS = 10_000L
 private const val PROBE_TIMEOUT_MS = 5_000L
 private const val FIRST_DELAY_MS = 500L
 private const val MAX_DELAY_MS = 30_000L
@@ -130,6 +133,12 @@ internal class MessageConnection(
     private var paused = false
     private var stopped = false
     private val pending = HashMap<Int, CompletableDeferred<JSONObject>>()
+
+    /** Sends that wait for the connection being opened (#234): completed with whether it opened. */
+    private var opening: CompletableDeferred<Boolean>? = null
+
+    /** The connection of this session has been open once. */
+    private var opened = false
     private var retryJob: Job? = null
     private var helloJob: Job? = null
     private var probeJob: Job? = null
@@ -166,7 +175,7 @@ internal class MessageConnection(
         if (newTicket == null) {
             ticket = null
             drop(true)
-            state.value = MessagesState.UNAVAILABLE
+            setState(MessagesState.UNAVAILABLE)
             return
         }
         val newUrl = dataUrl(rtcUrl)
@@ -182,12 +191,14 @@ internal class MessageConnection(
         }
         drop(true)
         attempt = 0
+        opened = false
         connect()
     }
 
     /** The call lost its connection. An open socket is kept: it may outlive that. */
     fun pause() {
         paused = true
+        settleOpening(false)
         retryJob?.cancel()
         retryJob = null
     }
@@ -198,6 +209,7 @@ internal class MessageConnection(
         drop(true)
         stopped = true
         state.value = MessagesState.OFF
+        settleOpening(false)
     }
 
     /** Find out now whether the socket is still there. */
@@ -218,6 +230,16 @@ internal class MessageConnection(
         if (payload.toByteArray().size > maxPayload) throw invalid("the payload is longer than $maxPayload bytes")
         if (topic != null && !TOPIC.matches(topic)) throw invalid("a topic has 1 to 64 letters, digits or _ . : -")
         if (to != null && to.size !in 1..MAX_TO) throw invalid("\"to\" names 1 to $MAX_TO identities")
+        if (state.value == MessagesState.CONNECTING && !opened && !stopped && !paused) {
+            // Being opened for the first time in this session (right after joined): wait for it
+            // a moment rather than fail. After a break the send fails at once, as before
+            // (docs/data.md 6). Nothing was sent yet, so this cannot deliver a message twice.
+            val wait = opening ?: CompletableDeferred<Boolean>().also { opening = it }
+            if (withTimeoutOrNull(OPEN_WAIT_MS) { wait.await() } != true) {
+                throw err(PurpleumeErrorCode.NOT_CONNECTED, "messages are not connected")
+            }
+            return send(payload, topic, to)
+        }
         if (link == null || state.value != MessagesState.OPEN) throw err(PurpleumeErrorCode.NOT_CONNECTED, "messages are not connected")
         if (!canSend) throw err(PurpleumeErrorCode.FORBIDDEN, "the token does not allow sending messages", retryable = false)
         val id = nextId++
@@ -246,7 +268,7 @@ internal class MessageConnection(
         if (stopped || paused || ticket == null) return
         retryJob?.cancel()
         retryJob = null
-        state.value = MessagesState.CONNECTING
+        setState(MessagesState.CONNECTING)
         nextId = 1
         val l = Link()
         link = l
@@ -287,7 +309,7 @@ internal class MessageConnection(
         canSend = m.opt("canSend") != false
         openedAt = now()
         keepalive(m.optLong("pingIntervalMs", 0).takeIf { it > 0 } ?: 25_000)
-        state.value = MessagesState.OPEN
+        setState(MessagesState.OPEN)
     }
 
     private fun incoming(m: JSONObject) {
@@ -341,12 +363,12 @@ internal class MessageConnection(
         drop(givenUp != null)
         if (stable) attempt = 0
         if (retries(code)) {
-            state.value = MessagesState.CONNECTING
+            setState(MessagesState.CONNECTING)
             retry()
         } else {
             // The next `joined` brings a new ticket, or the call is ending.
             ticket = null
-            state.value = MessagesState.UNAVAILABLE
+            setState(MessagesState.UNAVAILABLE)
         }
     }
 
@@ -359,6 +381,19 @@ internal class MessageConnection(
             retryJob = null
             connect()
         }
+    }
+
+    private fun setState(s: MessagesState) {
+        state.value = s
+        if (s == MessagesState.OPEN) opened = true
+        if (s != MessagesState.CONNECTING) settleOpening(s == MessagesState.OPEN)
+    }
+
+    /** Let the sends that wait for the connection being opened go on ([open]) or fail. */
+    private fun settleOpening(open: Boolean) {
+        val w = opening ?: return
+        opening = null
+        w.complete(open)
     }
 
     /** Let go of the socket and of everything that waits for it. */

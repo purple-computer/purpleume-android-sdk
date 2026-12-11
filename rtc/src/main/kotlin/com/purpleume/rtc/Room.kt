@@ -81,7 +81,7 @@ private const val QUALITY_INTERVAL_MS = 5_000L
 
 /** ICE often recovers from `disconnected` by itself; restart only when it does not. */
 private const val ICE_DISCONNECTED_GRACE_MS = 3_000L
-internal const val SDK_VERSION = "0.1.0-beta.3"
+internal const val SDK_VERSION = "0.1.0-beta.4"
 
 /** `trackModerationStatus` (and `moderation` paused) messages kept for tracks of our own whose sid the answer has not told us yet. */
 private const val MAX_EARLY_STATUS = 16
@@ -637,7 +637,7 @@ class Room private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                throw joinFailure(e, "the server could not be reached")
+                throw joinFailure(e, unreachableMessage(url))
             }
             log.debug(if (resume != null) "joining (resume)" else "joining", mapOf("url" to url))
             val join = JSONObject().put("type", "join").put("token", token)
@@ -670,6 +670,19 @@ class Room private constructor(
         } finally {
             if (connecting === s) connecting = null
         }
+    }
+
+    /**
+     * The text of the error for a WebSocket that did not open. The socket gives no
+     * usable reason, so the text names the host and the usual cause: on a network
+     * that passes plain HTTPS, a proxy, a firewall or a VPN can still stop WebSocket
+     * connections.
+     */
+    private fun unreachableMessage(url: String): String {
+        val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
+        return "the server could not be reached" +
+            (if (host.isNotEmpty()) ": no WebSocket connection to $host" else "") +
+            ". A proxy, a firewall or a VPN may be blocking it; test the network at https://purpleume.com/network-test/"
     }
 
     private fun joinFailure(e: Exception, message: String): JoinFailure {

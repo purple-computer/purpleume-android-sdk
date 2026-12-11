@@ -237,4 +237,81 @@ class MessagesTest {
         assertEquals(MessagesState.OFF, room.messagesState.value)
         assertTrue(logs.isNotEmpty() && logs.none { it.contains(secret) || it.contains("ticket-1") })
     }
+
+    // --- sending while the connection is first opened (#234) -------------------
+
+    /** Connected, with a messages connection that the server has not made ready yet. */
+    private suspend fun Harness.opening(): Room {
+        net.data = offer()
+        net.dataReady = null // the server answers hello later
+        val room = connect(options = on)
+        settle()
+        assertEquals(MessagesState.CONNECTING, room.messagesState.value)
+        return room
+    }
+
+    private val ready = JSONObject().put("type", "ready").put("canSend", true).put("pingIntervalMs", 25_000)
+
+    @Test
+    fun `a send while first connecting waits for ready instead of failing`() = roomTest {
+        val room = opening()
+        val sent = scope.async { room.sendMessage("hello early") }
+        advance(5_000)
+        assertEquals(0, data.single().sentOf("message").size)
+        data.single().push(ready)
+        settle()
+        val m = data.single().sentOf("message").single()
+        assertEquals("hello early", m.getString("payload"))
+        data.single().push(JSONObject().put("type", "ack").put("replyTo", m.getInt("id")).put("recipients", 1))
+        assertEquals(1, sent.await().recipients)
+        untouched(room)
+    }
+
+    @Test
+    fun `a send while first connecting gives up after 10 s`() = roomTest {
+        val room = opening()
+        val waiting = scope.async { failure { room.sendMessage("x") } }
+        advance(9_999)
+        assertTrue(waiting.isActive)
+        advance(1)
+        assertEquals(PurpleumeErrorCode.NOT_CONNECTED, waiting.await().code)
+        assertTrue(data.none { it.sentOf("message").isNotEmpty() })
+        untouched(room)
+    }
+
+    @Test
+    fun `a send while first connecting fails when the call ends meanwhile`() = roomTest {
+        val room = opening()
+        val waiting = scope.async { failure { room.sendMessage("x") } }
+        settle()
+        room.disconnect()
+        settle()
+        assertEquals(PurpleumeErrorCode.NOT_CONNECTED, waiting.await().code)
+        assertEquals(MessagesState.OFF, room.messagesState.value)
+    }
+
+    @Test
+    fun `a send while first connecting fails when the call is lost meanwhile`() = roomTest {
+        val room = opening()
+        val waiting = scope.async { failure { room.sendMessage("x") } }
+        settle()
+        rtc.last().serverClose(1006)
+        settle()
+        assertEquals(PurpleumeErrorCode.NOT_CONNECTED, waiting.await().code)
+        assertEquals(0, data.single().sentOf("message").size)
+    }
+
+    @Test
+    fun `after a break a send still fails at once`() = roomTest {
+        val room = open()
+        net.dataReady = null
+        data.last().serverClose(1006)
+        settle()
+        assertEquals(MessagesState.CONNECTING, room.messagesState.value)
+        val waiting = scope.async { failure { room.sendMessage("x") } }
+        settle()
+        assertTrue(waiting.isCompleted)
+        assertEquals(PurpleumeErrorCode.NOT_CONNECTED, waiting.await().code)
+        untouched(room)
+    }
 }

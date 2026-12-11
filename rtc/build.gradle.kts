@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.purpleume"
-version = "0.1.0-beta.3" // the same as SDK_VERSION in Room.kt
+version = "0.1.0-beta.4" // the same as SDK_VERSION in Room.kt
 
 // LICENSE and NOTICE (Apache-2.0, Purple Computer, Inc.) travel inside the AAR's classes.jar and
 // the sources jar as Java resources. They live under a path of their own, not META-INF/LICENSE,

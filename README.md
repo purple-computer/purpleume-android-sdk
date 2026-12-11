@@ -1,6 +1,6 @@
 # purpleUMe RTC SDK for Android
 
-`com.purpleume:rtc` 0.1.0-beta.3. Kotlin, minSdk 24, [signaling protocol](https://purpleume.com/docs/protocol/) v1.
+`com.purpleume:rtc` 0.1.0-beta.4. Kotlin, minSdk 24, [signaling protocol](https://purpleume.com/docs/protocol/) v1.
 The public API mirrors the [Web SDK](https://github.com/purple-computer/purpleume-js-sdk): `Room`, `LocalParticipant`,
 `RemoteParticipant`, `TrackPublication`, `Track`, the same events, error codes and disconnect
 reasons. What differs is the Kotlin shape: `suspend` functions, `StateFlow` / `SharedFlow`, and
@@ -40,7 +40,7 @@ Then in the module's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.purpleume:rtc:0.1.0-beta.3")
+    implementation("com.purpleume:rtc:0.1.0-beta.4")
 }
 ```
 

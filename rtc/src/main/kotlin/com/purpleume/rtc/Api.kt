@@ -571,6 +571,11 @@ class ScreenOptions(
 class PublishTrackOptions(
     /** What the track captures. Must match the track's kind (`MICROPHONE` is audio; `CAMERA` and `SCREEN` are video). */
     val source: TrackSource,
+    /**
+     * Upper bound for the encoded bitrate of a video track (`CAMERA` or `SCREEN`), bits per
+     * second. Default: chosen by the SDK. Ignored for a `MICROPHONE` track: audio is sent at the
+     * bitrate the Opus encoder chooses.
+     */
     val maxBitrate: Int? = null,
     /**
      * Publish a `CAMERA` video track as simulcast, like [CameraOptions.simulcast]. Default
